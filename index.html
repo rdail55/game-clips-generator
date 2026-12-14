@@ -74,6 +74,10 @@
   .lvl b { font-weight:400; text-align:right; font-variant-numeric:tabular-nums; }
   .lbar { height:8px; background:linear-gradient(90deg, #0f0f15 0 80%, #1d1a10 80% 95%, #241215 95%); border-radius:4px; overflow:hidden; }
   .lbar i { display:block; height:100%; width:0; }
+  #voiceLog { font-size:11px; color:var(--mute); max-height:110px; overflow-y:auto; margin-top:4px; }
+  #voiceLog div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #voiceLog span { opacity:.6; margin-right:4px; }
+  #voiceLog .hit { color:var(--ok); }
   #spark { width:100%; height:56px; background:#0f0f15; border-radius:6px; margin-top:6px; }
 
   /* clips */
@@ -251,7 +255,8 @@
       </div>
       <label class="check"><input type="checkbox" data-key="voice"> Say “clip that” to clip</label>
       <div id="voiceInfo" class="status" style="margin-top:0"></div>
-      <p class="hint" style="margin-top:2px">Listens to the mic picked in this app, on your PC (nothing is sent anywhere). The first time, it downloads a ~40 MB speech model. Say it as its own short phrase: “clip that!”</p>
+      <div id="voiceLog" title="What the voice command heard recently. Check here after a match."></div>
+      <p class="hint" style="margin-top:2px">Listens to the mic picked in this app, on your PC (nothing is sent anywhere). The first time, it downloads a ~40 MB speech model. Works over game sound. The list above shows what it heard, so you can check it after a match.</p>
     </section>
 
     <section>

@@ -350,25 +350,8 @@ const GATE_WORKLET = `
 class AutoGate extends AudioWorkletProcessor {
   constructor() {
     super(); this.on = true; this.margin = 10; this.range = -25; this.floor = -70; this.g = 1; this.hold = 0; this.open = false; this.t = 0; this.db = -90;
-    // voice-command listening: hand short bursts of speech (0.4–3 s) to the main thread
-    this.listen = false; this.pre = new Float32Array(Math.round(sampleRate * 0.3)); this.preW = 0; this.rec = null; this.recN = 0; this.skip = false;
+    this.openFor = 0;
     this.port.onmessage = e => Object.assign(this, e.data);
-  }
-  snippets(mono, n) {
-    const P = this.pre.length;
-    if (this.open && !this.skip) {
-      if (!this.rec) { this.rec = new Float32Array(sampleRate * 3); for (let k = 0; k < P; k++) this.rec[k] = this.pre[(this.preW + k) % P]; this.recN = P; }
-      if (this.recN + n <= this.rec.length) { this.rec.set(mono, this.recN); this.recN += n; }
-      else { this.rec = null; this.skip = true; } // too long to be a command; ignore until quiet
-    } else if (!this.open) {
-      this.skip = false;
-      if (this.rec) {
-        const dur = this.recN / sampleRate;
-        if (dur >= 0.4 && dur <= 3) { const s = this.rec.slice(0, this.recN); this.port.postMessage({ snippet: s }, [s.buffer]); }
-        this.rec = null;
-      }
-    }
-    for (let k = 0; k < n; k++) { this.pre[this.preW] = mono[k]; this.preW = (this.preW + 1) % P; }
   }
   process(ins, outs) {
     const i = ins[0], o = outs[0];
@@ -383,7 +366,9 @@ class AutoGate extends AudioWorkletProcessor {
     // never below -58 dBFS: noise-removal leaves faint tails that would otherwise hold the gate open
     const thr = Math.max(this.floor + this.margin, -58);
     if (db > thr) { this.open = true; this.hold = 0.25; } else if ((this.hold -= dt) <= 0) this.open = false;
-    if (this.listen) this.snippets(i[0], n);
+    // open non-stop for 8 s means constant background (game bleeding into the mic), not talking: raise the floor
+    this.openFor = this.open ? this.openFor + dt : 0;
+    if (this.openFor > 8) this.floor += Math.min(db - this.floor, 3 * dt);
     const target = !this.on || this.open ? 1 : Math.pow(10, this.range / 20);
     const a = Math.exp(-1 / (sampleRate * (target > this.g ? 0.004 : 0.12)));
     for (let k = 0; k < n; k++) {
@@ -394,7 +379,38 @@ class AutoGate extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor('auto-gate', AutoGate);`;
+registerProcessor('auto-gate', AutoGate);
+
+// Voice-command tap on the RAW mic (before noise removal and the gate, so their settings can't affect it).
+// Keeps the last 2.5 s and, while someone is talking, hands that window over every 0.5 s.
+// Needs no silence around the command, so it works with game sound bleeding into the mic.
+class VoiceTap extends AudioWorkletProcessor {
+  constructor() {
+    super(); this.listen = false; this.win = new Float32Array(Math.round(sampleRate * 2.5)); this.w = 0;
+    this.floor = -60; this.act = 0; this.tick = 0;
+    this.port.onmessage = e => Object.assign(this, e.data);
+  }
+  process(ins) {
+    const i = ins[0];
+    if (!this.listen || !i || !i.length) return true;
+    const x = i[0], n = x.length, dt = n / sampleRate, L = this.win.length;
+    let s = 0;
+    for (let k = 0; k < n; k++) { s += x[k] * x[k]; this.win[this.w] = x[k]; this.w = (this.w + 1) % L; }
+    const db = 10 * Math.log10(s / n + 1e-12);
+    // background level: drops fast, rises slowly, so constant game bleed becomes "normal"
+    this.floor += (db < this.floor ? Math.min(1, dt / 0.3) : Math.min(1, dt / 6)) * (db - this.floor);
+    if (db > Math.max(this.floor + 6, -62)) this.act = 0.8; else this.act -= dt;
+    if ((this.tick += dt) >= 0.5 && this.act > 0) {
+      this.tick = 0;
+      const out = new Float32Array(L);
+      out.set(this.win.subarray(this.w)); out.set(this.win.subarray(0, this.w), L - this.w);
+      this.port.postMessage({ snippet: out }, [out.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('voice-tap', VoiceTap);`;
+let voiceTap = null;
 
 function loadMicCleanup() {
   if (micCleanupLoading) return micCleanupLoading;
@@ -402,8 +418,11 @@ function loadMicCleanup() {
     try {
       await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([GATE_WORKLET], { type: 'text/javascript' })));
       gateNode = new AudioWorkletNode(actx, 'auto-gate', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-      gateNode.port.onmessage = e => { if (e.data.snippet) onVoiceSnippet(e.data.snippet); else Object.assign(gateState, e.data); };
-      gateNode.port.postMessage({ listen: !!S.voice });
+      gateNode.port.onmessage = e => Object.assign(gateState, e.data);
+      voiceTap = new AudioWorkletNode(actx, 'voice-tap', { numberOfInputs: 1, numberOfOutputs: 0 });
+      voiceTap.port.onmessage = e => onVoiceSnippet(e.data.snippet);
+      voiceTap.port.postMessage({ listen: !!S.voice });
+      micIn.connect(voiceTap); // raw mic, straight from the source
     } catch (e) { console.warn('gate', e); }
     try {
       const M = await import(NS_BASE + 'index.js');
@@ -418,6 +437,7 @@ function loadMicCleanup() {
 function rebuildMicChain() {
   if (!micIn) return;
   for (const n of [micIn, rnnoiseNode, gateNode]) if (n) try { n.disconnect(); } catch (_) {}
+  if (voiceTap) micIn.connect(voiceTap);
   const chain = [micIn];
   if (S.micNR === 'strong' && rnnoiseNode) chain.push(rnnoiseNode);
   if (gateNode) { chain.push(gateNode); gateNode.port.postMessage({ on: S.gate > 0, margin: 4 + S.gate * 1.4, range: -(8 + S.gate * 3.5) }); }
@@ -901,8 +921,13 @@ self.onmessage = async e => {
     self.postMessage({ text: r.text || '' });
   } catch (err) { self.postMessage({ error: String((err && err.message) || err) }); }
 };`;
-const voice = { worker: null, busy: false, at: 0, state: 'off', heard: '' };
-const CLIP_CMD = /\b(clip|clipped|clips|klip|flip)\s*(that|it|this|dat|dad)\b|\bclip\s*that\b/i;
+const voice = { worker: null, busy: false, at: 0, state: 'off', heard: '', log: [], lastCmd: 0, lastText: '' };
+// "clip that" plus how a small model mishears it over game noise ("clipped at", "click that", "clip it"…)
+const CLIP_CMD = /\b(clip|clipped|clips|clipt|klip|click|flip)\W*(that|it|this|dat|dad|at|that's|dot)\b|\bclip\W*$/i;
+function renderVoiceLog() {
+  const el = $('#voiceLog'); if (!el) return;
+  el.innerHTML = voice.log.map(l => `<div${l.hit ? ' class="hit"' : ''}><span>${l.time}</span> ${esc(l.text)}${l.hit ? ' ✂' : ''}</div>`).join('');
+}
 function voiceStatus() {
   const el = $('#voiceInfo'); if (!el) return;
   if (!S.voice) { el.textContent = ''; return; }
@@ -915,7 +940,7 @@ function voiceStatus() {
   el.textContent = parts.join(' · ');
 }
 function setVoice(on) {
-  if (gateNode) gateNode.port.postMessage({ listen: !!on });
+  if (voiceTap) voiceTap.port.postMessage({ listen: !!on });
   if (on && !voice.worker) {
     voice.worker = new Worker(URL.createObjectURL(new Blob([CMD_WORKER], { type: 'text/javascript' })), { type: 'module' });
     voice.worker.onmessage = e => {
@@ -925,8 +950,15 @@ function setVoice(on) {
       if (d.text != null) {
         voice.busy = false;
         const t = d.text.trim();
-        if (t && !/^[\[(]/.test(t)) voice.heard = t.length > 40 ? t.slice(0, 40) + '…' : t;
-        if (CLIP_CMD.test(t)) triggerClip('"Clip that"', 99, voice.at);
+        const hit = CLIP_CMD.test(t);
+        if (t && !/^[\[(]/.test(t) && t !== voice.lastText) { // overlapping windows repeat; log each phrase once
+          voice.lastText = t;
+          voice.heard = t.length > 40 ? t.slice(0, 40) + '…' : t;
+          voice.log.unshift({ time: new Date().toLocaleTimeString(), text: voice.heard, hit: hit && performance.now() - voice.lastCmd > 4000 });
+          voice.log.length = Math.min(voice.log.length, 8);
+          renderVoiceLog();
+        }
+        if (hit && performance.now() - voice.lastCmd > 4000) { voice.lastCmd = performance.now(); triggerClip('"Clip that"', 99, voice.at); }
       }
       voiceStatus();
     };
@@ -938,7 +970,7 @@ function setVoice(on) {
 function onVoiceSnippet(pcm48) {
   if (!S.voice || !voice.worker || voice.busy || voice.state !== 'ready') return;
   voice.busy = true;
-  voice.at = performance.now() - (pcm48.length / 48000) * 1000; // when they started speaking
+  voice.at = performance.now() - 1500; // roughly when the command was said (the window is the last 2.5 s)
   const n = Math.floor(pcm48.length / 3), pcm = new Float32Array(n); // 48 kHz → 16 kHz
   for (let i = 0; i < n; i++) pcm[i] = (pcm48[3 * i] + pcm48[3 * i + 1] + pcm48[3 * i + 2]) / 3;
   voice.worker.postMessage({ pcm }, [pcm.buffer]);
