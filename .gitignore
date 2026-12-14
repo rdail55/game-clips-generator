@@ -1,2 +1,4 @@
 *.obj
 *.pdb
+
+_test_*

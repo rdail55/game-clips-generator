@@ -113,6 +113,10 @@
     .edbox { grid-template-columns: 1fr; overflow-y:auto; }
     .edview { height:60vh; margin:0 auto; }
   }
+  #edSubList { max-height:220px; overflow-y:auto; display:flex; flex-direction:column; gap:4px; }
+  .subrow { display:flex; gap:6px; align-items:center; }
+  .subrow button { padding:3px 6px; font-size:11px; min-width:48px; color:var(--mute); }
+  .subrow input { padding:4px 7px; font-size:13px; }
   #toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%) translateY(30px); background:#22222e; border:1px solid var(--line); padding:10px 16px; border-radius:10px; opacity:0; transition:.25s; pointer-events:none; z-index:20; max-width:80vw; }
   #toast.show { opacity:1; transform:translateX(-50%); }
   details summary { cursor:pointer; color:var(--mute); font-size:12px; }
@@ -239,6 +243,8 @@
       <h2>Output</h2>
       <div class="row"><button id="folderBtn">Choose folder</button><span id="folderName" class="hint" style="margin:0;flex:1"></span></div>
       <label class="check"><input type="checkbox" data-key="saveSession"> Also save the full session to the folder</label>
+      <label class="check"><input type="checkbox" data-key="autoSubs"> Auto-subtitle new clips</label>
+      <p class="hint" style="margin-top:0">Speech-to-text runs on your PC. The first time, it downloads a ~80 MB model. Subtitles are added when you export a clip.</p>
       <div class="row" style="flex-wrap:nowrap">
         <div class="field" style="flex:1"><label>Frame rate</label><select data-key="fps"><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
         <div class="field" style="flex:1.4"><label>Quality <output data-for="bitrate"></output></label><input type="range" min="4" max="16" step="1" data-key="bitrate"></div>
@@ -278,6 +284,16 @@
         <div class="field" style="flex:1"><label>Caption size</label><input type="range" min="32" max="120" data-ed="capSize"></div>
         <div class="field" style="flex:1"><label>Caption position</label><input type="range" min="0.05" max="0.9" step="0.01" data-ed="capY"></div>
       </div>
+      <h3>Subtitles</h3>
+      <div class="row"><button id="edSubGen">Generate subtitles</button><label class="check" style="margin:0"><input type="checkbox" data-ed="subsOn"> Show</label>
+        <label class="check" style="margin:0"><input type="checkbox" data-ed="subsUpper"> CAPS</label><input type="color" data-ed="subsColor" title="Highlight colour"></div>
+      <div id="edSubStatus" class="hint"></div>
+      <div class="row" style="flex-wrap:nowrap">
+        <div class="field" style="flex:1"><label>Subtitle size</label><input type="range" min="48" max="130" data-ed="subsSize"></div>
+        <div class="field" style="flex:1"><label>Subtitle position</label><input type="range" min="0.1" max="0.9" step="0.01" data-ed="subsY"></div>
+      </div>
+      <div id="edSubList"></div>
+      <h3>Title &amp; caption style</h3>
       <div class="field"><label>Text style</label><select data-ed="style"><option value="outline">White with outline</option><option value="yellow">Yellow with outline</option><option value="box">Accent box</option></select></div>
       <button class="primary" id="edExport" style="width:100%;margin-top:6px">Export clip</button>
       <div class="progress"><div id="edProgress"></div></div>
@@ -299,6 +315,7 @@
 <div id="toast"></div>
 <script src="mp4.js"></script>
 <script src="app.js"></script>
+<script src="subs.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

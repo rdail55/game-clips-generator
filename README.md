@@ -10,6 +10,7 @@ Live at **https://ttv.2guysandabusiness.com**
 - **Auto mixer**: levels game, mic and Discord toward a steady loudness, lowers the game while anyone talks, and limits the master so recordings don't clip.
 - **Layouts**: Stacked (cam on top, game below), Cam bubble, Split and Game only. Each has zoom/pan controls, a handle tag, an accent colour, and an overlay showing where TikTok/Reels buttons will cover the video.
 - **Auto highlights**: it watches game loudness, your voice and on-screen action, and compares each against a running baseline. A spike saves an MP4 clip of the last N seconds plus a few seconds after. You can also clip manually (button, `C` key, or say "clip that").
+- **Auto-subtitles**: each new clip is transcribed on your PC (Whisper, in the browser) and exported with word-by-word animated captions. You can edit any word, restyle the captions, or turn them off.
 - **Edit and post**: trim, add title and caption text, and re-export. The post buttons copy your description and open TikTok's upload page or Instagram.
 - **Saving**: clips go to a folder you pick. The full session can be saved too.
 

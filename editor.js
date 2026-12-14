@@ -7,14 +7,22 @@ const Editor = (() => {
   const video = () => m('edVideo');
   const ov = () => m('edOverlay');
 
-  function drawOverlays(c, e, accent) {
+  const SUB_DEFAULTS = { subsOn: true, subsSize: 84, subsY: 0.66, subsUpper: true, subsColor: '#ffe14d' };
+  // t = seconds from the clip start (for subtitles)
+  function drawOverlays(c, e, accent, t, subs) {
     drawCaption(c, e.title, e.titleY * H, e.titleSize, e.style, accent);
     drawCaption(c, e.caption, e.capY * H, e.capSize, e.style, accent);
+    if (e.subsOn && subs && subs.length) Subs.draw(c, subs, t, { size: e.subsSize, y: e.subsY, upper: e.subsUpper, color: e.subsColor });
   }
-  function redraw() {
+  let loop = 0;
+  function frameLoop() {
+    if (!clip) return;
     const c = ov().getContext('2d');
     c.clearRect(0, 0, W, H);
-    drawOverlays(c, ed, S.accent);
+    drawOverlays(c, ed, S.accent, video().currentTime, clip.subs);
+    loop = requestAnimationFrame(frameLoop);
+  }
+  function redraw() {
     m('edRange').textContent = `${ed.trimStart.toFixed(1)} s → ${ed.trimEnd.toFixed(1)} s  (${(ed.trimEnd - ed.trimStart).toFixed(1)} s)`;
     const d = clip.duration;
     m('edSel').style.left = (ed.trimStart / d * 100) + '%';
@@ -22,12 +30,12 @@ const Editor = (() => {
   }
 
   function open(c) {
-    clip = c; ed = { ...c.edits };
+    clip = c; ed = { ...SUB_DEFAULTS, ...c.edits };
     m('editor').classList.add('open');
     const v = video(); v.src = c.url; v.currentTime = ed.trimStart;
     for (const el of m('editor').querySelectorAll('[data-ed]')) {
       const k = el.dataset.ed;
-      el.value = ed[k];
+      if (el.type === 'checkbox') el.checked = !!ed[k]; else el.value = ed[k];
       if (el.type === 'range' && (k === 'trimStart' || k === 'trimEnd')) { el.max = c.duration; el.step = 0.1; }
     }
     m('edPost').value = c.postText || defaultPostText(c);
@@ -36,6 +44,40 @@ const Editor = (() => {
     m('edWhy').textContent = c.reasons.join(' + ') + ' · ' + c.created.toLocaleString();
     updatePostButtons();
     redraw();
+    renderSubs();
+    cancelAnimationFrame(loop); loop = requestAnimationFrame(frameLoop);
+  }
+
+  // ---- subtitles panel
+  function renderSubs() {
+    if (!clip) return;
+    const st = m('edSubStatus'), list = m('edSubList'), btn = m('edSubGen');
+    btn.disabled = !!clip.subsBusy;
+    btn.textContent = clip.subs ? 'Redo subtitles' : 'Generate subtitles';
+    if (clip.subsBusy) st.textContent = clip.subsBusy;
+    else if (clip.subsError) st.textContent = 'Subtitles failed: ' + clip.subsError;
+    else if (!clip.audio) st.textContent = 'This clip has no audio.';
+    else if (!clip.subs) st.textContent = 'No subtitles yet.';
+    else st.textContent = clip.subs.length ? `${clip.subs.length} lines. Fix any word below.` : 'No speech found in this clip.';
+    list.innerHTML = '';
+    for (const ph of clip.subs || []) {
+      const row = document.createElement('div'); row.className = 'subrow';
+      row.innerHTML = `<button title="Jump here">${ph.start.toFixed(1)}s</button><input type="text">`;
+      const inp = row.querySelector('input'); inp.value = ph.words.map(w => w.text).join(' ');
+      inp.addEventListener('input', () => { Subs.setPhraseText(ph, inp.value); markDirty(); });
+      row.querySelector('button').onclick = () => { video().currentTime = Math.max(0, ph.start - 0.2); };
+      list.appendChild(row);
+    }
+  }
+  function generateSubs(c) {
+    if (c.subsBusy) return;
+    c.subsBusy = 'Preparing audio…'; c.subsError = null; renderSubs(); renderClips();
+    Subs.transcribe(c, p => {
+      c.subsBusy = p.stage === 'download' ? `Downloading speech model (one time)… ${Math.round(p.progress || 0)}%`
+        : p.stage === 'transcribe' ? 'Listening…' : 'Preparing audio…';
+      if (clip === c) renderSubs();
+    }).then(ph => { c.subs = ph; }).catch(e => { c.subsError = e.message; })
+      .finally(() => { c.subsBusy = null; if (clip === c) { renderSubs(); markDirty(); } renderClips(); });
   }
   function defaultPostText(c) {
     const r = c.reasons.join(' ');
@@ -48,6 +90,7 @@ const Editor = (() => {
     if (rendering) return;
     video().pause();
     if (clip) { clip.edits = { ...ed }; clip.postText = m('edPost').value; }
+    cancelAnimationFrame(loop);
     m('editor').classList.remove('open'); clip = null;
     renderClips();
   }
@@ -55,7 +98,7 @@ const Editor = (() => {
     for (const el of m('editor').querySelectorAll('[data-ed]')) {
       el.addEventListener('input', () => {
         const k = el.dataset.ed;
-        ed[k] = el.type === 'range' || el.type === 'number' ? parseFloat(el.value) : el.value;
+        ed[k] = el.type === 'checkbox' ? el.checked : el.type === 'range' || el.type === 'number' ? parseFloat(el.value) : el.value;
         if (k === 'trimStart') { ed.trimStart = Math.min(ed.trimStart, ed.trimEnd - 1); el.value = ed.trimStart; video().currentTime = ed.trimStart; }
         if (k === 'trimEnd') { ed.trimEnd = Math.max(ed.trimEnd, ed.trimStart + 1); el.value = ed.trimEnd; video().currentTime = Math.max(ed.trimStart, ed.trimEnd - 1.5); }
         markDirty(); redraw();
@@ -73,6 +116,7 @@ const Editor = (() => {
     m('editor').addEventListener('click', e => { if (e.target.id === 'editor') close(); });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && isOpen()) close(); });
     m('edExport').onclick = exportClip;
+    m('edSubGen').onclick = () => clip && generateSubs(clip);
     m('edDownload').onclick = () => { const b = clip.editedBlob || clip.blob; download(b, fileName()); };
     m('edShare').onclick = share;
     m('edCopy').onclick = () => copyText(true);
@@ -121,7 +165,8 @@ const Editor = (() => {
     let i = 0;
     for (let k = 0; k < v.samples.length; k++) { if (v.samples[k].ts > t0) break; if (v.samples[k].key) i = k; }
     const list = v.samples.slice(i).filter(s => s.ts < t1);
-    const hasText = (e.title && e.title.trim()) || (e.caption && e.caption.trim());
+    e = { ...SUB_DEFAULTS, ...e };
+    const hasText = (e.title && e.title.trim()) || (e.caption && e.caption.trim()) || (e.subsOn && c.subs && c.subs.length);
     const audioFor = start => c.audio ? { ...c.audio, samples: c.audio.samples.filter(s => s.ts >= start && s.ts < t1).map(s => ({ ...s, ts: s.ts - start })) } : null;
 
     if (!hasText) { // lossless: cut at the keyframe before the trim start
@@ -147,7 +192,7 @@ const Editor = (() => {
         const ts = frame.timestamp;
         if (ts >= t0 && ts < t1 && !err) {
           cx.drawImage(frame, 0, 0, W, H);
-          drawOverlays(cx, e, S.accent);
+          drawOverlays(cx, e, S.accent, (ts - c.baseUs) / 1e6, c.subs);
           const rel = ts - t0;
           const nf = new VideoFrame(oc, { timestamp: rel, alpha: 'discard' });
           const key = rel - lastKey >= 1e6; if (key) lastKey = rel;
@@ -174,5 +219,5 @@ const Editor = (() => {
   const isOpen = () => m('editor').classList.contains('open');
   document.addEventListener('DOMContentLoaded', bind);
   if (document.readyState !== 'loading') bind();
-  return { open, isOpen, render };
+  return { open, isOpen, render, generateSubs };
 })();

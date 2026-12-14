@@ -9,7 +9,7 @@ const $$ = s => Array.from(document.querySelectorAll(s));
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   layout: 'stack', gameZoom: 1, gamePanX: 0.5, gamePanY: 0.5, camZoom: 1.2, camPanX: 0.5, camPanY: 0.4,
-  mirror: true, camSize: 0.36, handle: '', accent: '#ff2d55', gameVol: 1, micVol: 1, discordVol: 1, useDiscord: false, discordApp: 'Discord.exe', discordOn: false, gameApp: '', autoMix: true, duck: 8,
+  mirror: true, camSize: 0.36, handle: '', accent: '#ff2d55', gameVol: 1, micVol: 1, discordVol: 1, useDiscord: false, discordApp: 'Discord.exe', discordOn: false, gameApp: '', autoMix: true, duck: 8, autoSubs: true,
   fps: 30, bitrate: 8, pre: 20, post: 6, sensitivity: 6,
   useGame: true, useMic: true, useMotion: true, voice: false, saveSession: false, safeZone: true,
 };
@@ -391,7 +391,8 @@ function levelDb(an) {
 
 // ---------------------------------------------------------------- compositor
 const canvas = $('#stage');
-const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+// (no `desynchronized`: low-latency front-buffer mode shows half-drawn frames, which made overlays like the @tag flicker)
+const ctx = canvas.getContext('2d', { alpha: false });
 const blurC = new OffscreenCanvas(54, 96), blurX = blurC.getContext('2d');
 blurX.filter = 'blur(2px)';
 
@@ -845,6 +846,7 @@ async function addClip(clip) {
   clip.saved = await saveFile(clip.name + '.mp4', clip.blob);
   renderClips();
   toast('🎬 New clip: ' + clip.reasons.join(' + ') + (clip.saved ? ' (saved)' : ''));
+  if (S.autoSubs && clip.audio) Editor.generateSubs(clip);
 }
 function renderClips() {
   const list = $('#clips');
@@ -856,7 +858,7 @@ function renderClips() {
     el.innerHTML = `<video src="${c.editedUrl || c.url}" preload="metadata" muted playsinline></video>
       <div class="meta"><div class="why">${c.reasons.map(esc).join(' + ')}</div>
       <div class="sub">${c.created.toLocaleTimeString()} · ${((c.edits.trimEnd - c.edits.trimStart)).toFixed(1)} s · <span class="stars" title="hype score ${c.hype.toFixed(1)}">${stars}</span>
-      ${c.saved ? ' · saved' : ''}${c.editedBlob ? ' · edited' : ''}</div>
+      ${c.saved ? ' · saved' : ''}${c.editedBlob ? ' · edited' : ''}${c.subsBusy ? ' · subtitling…' : c.subs && c.subs.length ? ' · <b title="has subtitles">CC</b>' : ''}</div>
       <div class="row"><button class="primary" data-a="edit">Edit &amp; post</button><button data-a="dl">Download</button><button data-a="del" title="Remove from list">✕</button></div></div>`;
     const v = el.querySelector('video');
     v.addEventListener('mouseenter', () => v.play().catch(() => {}));
