@@ -150,6 +150,29 @@
     </section>
 
     <section>
+      <h2>Discord audio <span style="text-transform:none;letter-spacing:0">(optional)</span></h2>
+      <div class="field"><label>Audio device Discord plays into</label><select id="discordSel"><option value="">None</option></select></div>
+      <div class="row"><button id="discordTabBtn">Share Discord tab…</button><button id="discordStopBtn" title="Turn Discord audio off">✕</button></div>
+      <div id="discordStatus" class="status">Off</div>
+      <div class="field"><label>Discord volume <output data-for="discordVol"></output></label><input type="range" min="0" max="2" step="0.05" data-key="discordVol"></div>
+      <div class="field"><label>Let me hear Discord on</label><select id="discordOutSel"><option value="">Don’t play it</option></select></div>
+      <label class="check"><input type="checkbox" data-key="useDiscord"> Friends’ reactions trigger clips</label>
+      <details><summary>Which setup do I need?</summary>
+        <p class="hint"><b>Discord app + “Entire screen” with system audio:</b> Discord is already in your game audio. Leave this off, or you'll hear it twice.<br>
+        <b>Separate Discord track (Discord app):</b> install a virtual cable such as VB-CABLE. In Discord, set <i>Settings → Voice &amp; Video → Output Device</i> to <i>CABLE Input</i>. Pick <i>CABLE Output</i> above. Then choose your headset under “Let me hear Discord on” so you can still hear your friends.<br>
+        <b>Discord in a browser tab:</b> click “Share Discord tab…”, pick the discord.com tab and tick <i>Share tab audio</i>.</p>
+      </details>
+    </section>
+
+    <section>
+      <h2>Auto mixer</h2>
+      <label class="check"><input type="checkbox" data-key="autoMix"> Balance levels automatically</label>
+      <div class="field"><label>Lower game while talking <output data-for="duck"></output></label><input type="range" min="0" max="18" step="1" data-key="duck"></div>
+      <div id="mixInfo" class="status"></div>
+      <p class="hint">Each source is nudged toward a steady loudness: voice loudest, Discord a bit under, game underneath. While you or your friends talk, the game dips by the amount above. A limiter keeps the recording from clipping. Your volume sliders still apply first.</p>
+    </section>
+
+    <section>
       <h2>Layout</h2>
       <div class="layouts">
         <button data-layout="stack"><div class="lay"><i class="c" style="inset:0 0 64% 0"></i><i class="g" style="inset:36% 0 0 0"></i></div>Stacked</button>
@@ -193,6 +216,7 @@
       <h2>Auto highlights</h2>
       <div class="meter"><span>Game audio</span><div class="bar"><i id="m_game"></i></div></div>
       <div class="meter"><span>Your voice</span><div class="bar"><i id="m_mic"></i></div></div>
+      <div class="meter"><span>Discord</span><div class="bar"><i id="m_discord"></i></div></div>
       <div class="meter"><span>Action</span><div class="bar"><i id="m_motion"></i></div></div>
       <canvas id="spark" width="600" height="112"></canvas>
       <div class="status" id="detState"></div>

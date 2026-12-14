@@ -9,7 +9,7 @@ const $$ = s => Array.from(document.querySelectorAll(s));
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   layout: 'stack', gameZoom: 1, gamePanX: 0.5, gamePanY: 0.5, camZoom: 1.2, camPanX: 0.5, camPanY: 0.4,
-  mirror: true, camSize: 0.36, handle: '', accent: '#ff2d55', gameVol: 1, micVol: 1,
+  mirror: true, camSize: 0.36, handle: '', accent: '#ff2d55', gameVol: 1, micVol: 1, discordVol: 1, useDiscord: false, autoMix: true, duck: 8,
   fps: 30, bitrate: 8, pre: 20, post: 6, sensitivity: 6,
   useGame: true, useMic: true, useMotion: true, voice: false, saveSession: false, safeZone: true,
 };
@@ -40,8 +40,9 @@ function bindSettings() {
 }
 function fmtSetting(k, v) {
   if (k === 'pre' || k === 'post') return v + ' s';
+  if (k === 'duck') return v ? '−' + v + ' dB' : 'off';
   if (k === 'bitrate') return v + ' Mbps';
-  if (k === 'gameVol' || k === 'micVol') return Math.round(v * 100) + '%';
+  if (/Vol$/.test(k)) return Math.round(v * 100) + '%';
   if (k === 'camSize') return Math.round(v * 100) + '%';
   if (/Zoom$/.test(k)) return v.toFixed(2) + '×';
   return v;
@@ -52,13 +53,14 @@ function updateLayoutControls() {
 function onSettingChanged(k) {
   if (k === 'gameVol' && gameGain) gameGain.gain.value = S.gameVol;
   if (k === 'micVol' && micGain) micGain.gain.value = S.micVol;
+  if (k === 'discordVol' && discordGain) discordGain.gain.value = S.discordVol;
   if (k === 'voice') setVoice(S.voice);
   if (k === 'safeZone') $('#safe').style.display = S.safeZone ? '' : 'none';
   if (k === 'fps') { if (!rec) startTicker(); }
 }
 
 // ---------------------------------------------------------------- sources
-const src = { game: null, cam: null, gameStream: null, camStream: null, micStream: null, gameReader: null, camReader: null, test: null };
+const src = { game: null, cam: null, gameStream: null, camStream: null, micStream: null, discordStream: null, gameReader: null, camReader: null, test: null };
 
 async function pumpFrames(track, slot) {
   const proc = new MediaStreamTrackProcessor({ track });
@@ -139,17 +141,70 @@ async function setMic(deviceId) {
     attachAudio('mic', src.micStream);
   } catch (e) { toast('Microphone failed: ' + e.message); }
 }
+// Discord (optional): either an audio input such as a virtual cable Discord outputs to, or a shared Discord browser tab.
+async function setDiscordDevice(deviceId) {
+  stopDiscord();
+  if (!deviceId) return;
+  ensureAudio();
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: { deviceId: deviceId === 'default' ? undefined : { exact: deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    setDiscordStream(s, s.getAudioTracks()[0].label || 'Audio device');
+  } catch (e) { toast('Discord audio device failed: ' + e.message); $('#discordSel').value = ''; }
+}
+async function shareDiscordTab() {
+  ensureAudio(); actx.resume();
+  let s;
+  try {
+    s = await navigator.mediaDevices.getDisplayMedia({
+      video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
+      preferCurrentTab: false, selfBrowserSurface: 'exclude', systemAudio: 'exclude',
+    });
+  } catch (e) { if (e.name !== 'NotAllowedError') toast('Share failed: ' + e.message); return; }
+  s.getVideoTracks().forEach(t => t.stop()); // only the sound is used
+  if (!s.getAudioTracks().length) { toast('No audio came with that share. Pick the Discord tab and tick "Share tab audio".'); return; }
+  stopDiscord();
+  $('#discordSel').value = '';
+  setDiscordStream(s, 'Discord tab');
+}
+function setDiscordStream(s, label) {
+  src.discordStream = s;
+  actx.resume();
+  attachAudio('discord', s);
+  s.getAudioTracks()[0].addEventListener('ended', () => { if (src.discordStream === s) { stopDiscord(); toast('Discord audio ended'); } });
+  setDiscordMonitor(localStorage.getItem('gcg.discordOut') || '');
+  $('#discordStatus').textContent = '🎧 ' + label; $('#discordStatus').className = 'status ok';
+}
+function stopDiscord() {
+  if (src.discordStream) src.discordStream.getTracks().forEach(t => t.stop());
+  src.discordStream = null; attachAudio('discord', null); setDiscordMonitor(null);
+  $('#discordStatus').textContent = 'Off'; $('#discordStatus').className = 'status';
+}
+// Optional: play Discord to a chosen output so you still hear friends when Discord outputs to a virtual cable.
+let monitorCtx = null;
+async function setDiscordMonitor(sinkId) {
+  if (monitorCtx) { monitorCtx.close().catch(() => {}); monitorCtx = null; }
+  if (sinkId == null || sinkId === '' || !src.discordStream) return;
+  try {
+    monitorCtx = new AudioContext(sinkId === 'default' ? {} : { sinkId });
+    monitorCtx.createMediaStreamSource(src.discordStream).connect(monitorCtx.destination);
+    monitorCtx.resume();
+  } catch (e) { toast('Could not play Discord on that output: ' + e.message); }
+}
+
 async function fillDevices(ask) {
   if (ask) {
     try { const s = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); s.getTracks().forEach(t => t.stop()); }
     catch (e) { try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); } catch (_) {} }
   }
   const devs = await navigator.mediaDevices.enumerateDevices();
-  for (const [sel, kind, store] of [[$('#micSel'), 'audioinput', 'gcg.mic'], [$('#camSel'), 'videoinput', 'gcg.cam']]) {
+  for (const [sel, kind, store, none] of [[$('#micSel'), 'audioinput', 'gcg.mic', 'None'], [$('#camSel'), 'videoinput', 'gcg.cam', 'None'],
+    [$('#discordSel'), 'audioinput', 'gcg.discord', 'None'], [$('#discordOutSel'), 'audiooutput', 'gcg.discordOut', 'Don’t play it']]) {
     const cur = sel.value || localStorage.getItem(store) || '';
-    sel.innerHTML = '<option value="">None</option>';
+    sel.innerHTML = `<option value="">${none}</option>`;
     for (const d of devs.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'communications')) {
-      const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || (kind === 'audioinput' ? 'Microphone' : 'Camera'); sel.appendChild(o);
+      const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || ({ audioinput: 'Microphone', videoinput: 'Camera', audiooutput: 'Speaker' }[kind]); sel.appendChild(o);
     }
     if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
   }
@@ -198,6 +253,7 @@ function makeTestSource() {
 
 // ---------------------------------------------------------------- audio graph
 let actx = null, mixDest, gameGain, micGain, gameAn, micAn, gameNode = null, micNode = null;
+let discordGain, discordAn, discordNode = null;
 const anBuf = new Float32Array(2048);
 function ensureAudio() {
   if (actx) return;
@@ -207,17 +263,66 @@ function ensureAudio() {
   micGain = actx.createGain(); micGain.gain.value = S.micVol;
   gameAn = actx.createAnalyser(); gameAn.fftSize = 2048;
   micAn = actx.createAnalyser(); micAn.fftSize = 2048;
-  gameGain.connect(mixDest); micGain.connect(mixDest);
-  gameGain.connect(gameAn); micGain.connect(micAn);
+  discordGain = actx.createGain(); discordGain.gain.value = S.discordVol;
+  discordAn = actx.createAnalyser(); discordAn.fftSize = 2048;
+  // source gain → auto-mix gain → limiter → recording. Analysers sit before the auto gain so leveling can't feed back.
+  limiter = actx.createDynamicsCompressor();
+  limiter.threshold.value = -6; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.003; limiter.release.value = 0.25;
+  limiter.connect(mixDest);
+  for (const [k, g] of [['game', gameGain], ['mic', micGain], ['discord', discordGain]]) {
+    autoG[k] = actx.createGain(); g.connect(autoG[k]).connect(limiter);
+  }
+  gameGain.connect(gameAn); micGain.connect(micAn); discordGain.connect(discordAn);
+}
+
+// ---------------------------------------------------------------- auto mixer
+// Levels each source toward a target loudness, ducks the game while anyone talks, and limits the master.
+let limiter = null;
+const autoG = {};
+const AUTOMIX = {
+  game: { target: -24, db: 0, lvl: null }, mic: { target: -18, db: 0, lvl: null }, discord: { target: -21, db: 0, lvl: null },
+  talking: false, talkHold: 0,
+};
+function autoMix(dt) {
+  if (!limiter) return;
+  const now = actx.currentTime;
+  if (!S.autoMix) {
+    for (const k in autoG) { autoG[k].gain.setTargetAtTime(1, now, 0.2); AUTOMIX[k].db = 0; }
+    AUTOMIX.talking = false;
+    return;
+  }
+  const live = { game: !!gameNode, mic: !!micNode, discord: !!discordNode };
+  for (const k of ['game', 'mic', 'discord']) {
+    const a = AUTOMIX[k], x = det[k].x;
+    if (!live[k]) { a.lvl = null; continue; }
+    if (x > -55) { // only learn loudness while the source is actually making sound
+      a.lvl = a.lvl === null ? x : a.lvl + Math.min(1, dt / 3) * (x - a.lvl);
+      const want = Math.max(-12, Math.min(12, a.target - a.lvl));
+      const rate = (want < a.db ? 6 : 1.5) * dt; // drop fast, rise slowly
+      a.db += Math.max(-rate, Math.min(rate, want - a.db));
+    }
+  }
+  // someone is talking: mic or Discord clearly above its quiet level
+  const talkNow = (live.mic && det.mic.x > -42 && det.mic.x > (det.mic.m ?? -60) + 6) ||
+                  (live.discord && det.discord.x > -42 && det.discord.x > (det.discord.m ?? -60) + 6);
+  if (talkNow) AUTOMIX.talkHold = 0.6; else AUTOMIX.talkHold -= dt;
+  const talking = AUTOMIX.talkHold > 0;
+  AUTOMIX.talking = talking;
+  for (const k of ['game', 'mic', 'discord']) {
+    let db = AUTOMIX[k].db;
+    if (k === 'game' && talking) db -= S.duck;
+    autoG[k].gain.setTargetAtTime(Math.pow(10, db / 20), now, k === 'game' ? (talking ? 0.05 : 0.35) : 0.15);
+  }
 }
 function attachAudio(kind, stream) {
   if (!actx) return;
   if (kind === 'game') { if (gameNode) gameNode.disconnect(); gameNode = null; }
-  else { if (micNode) micNode.disconnect(); micNode = null; }
+  else if (kind === 'mic') { if (micNode) micNode.disconnect(); micNode = null; }
+  else { if (discordNode) discordNode.disconnect(); discordNode = null; }
   if (!stream || !stream.getAudioTracks().length) return;
   const n = actx.createMediaStreamSource(stream);
-  n.connect(kind === 'game' ? gameGain : micGain);
-  if (kind === 'game') gameNode = n; else micNode = n;
+  n.connect({ game: gameGain, mic: micGain, discord: discordGain }[kind]);
+  if (kind === 'game') gameNode = n; else if (kind === 'mic') micNode = n; else discordNode = n;
 }
 function levelDb(an) {
   an.getFloatTimeDomainData(anBuf);
@@ -356,6 +461,7 @@ ticker.onmessage = () => {
     if (src.test) src.test.draw();
     compose();
     detect(dt);
+    autoMix(dt);
     if (rec && rec.running) { encodeFrame(); housekeeping(); }
     if (tickNo % 3 === 0 && !document.hidden) updateHud();
   } catch (e) { console.error(e); }
@@ -557,7 +663,7 @@ async function stopRecording() {
 
 // ---------------------------------------------------------------- highlight detection
 const det = {
-  game: { m: null, d: 3, z: 0, x: -100 }, mic: { m: null, d: 3, z: 0, x: -100 }, motion: { m: null, d: 0.01, z: 0, x: 0 },
+  game: { m: null, d: 3, z: 0, x: -100 }, mic: { m: null, d: 3, z: 0, x: -100 }, discord: { m: null, d: 3, z: 0, x: -100 }, motion: { m: null, d: 0.01, z: 0, x: 0 },
   smooth: 0, hist: new Float32Array(150), hi: 0, warmUntil: performance.now() + 6000, coolUntil: 0, lastTrigger: 0,
 };
 const motC = new OffscreenCanvas(48, 27), motX = motC.getContext('2d', { willReadFrequently: true });
@@ -578,6 +684,7 @@ function detect(dt) {
   if (!actx) return;
   const zg = gameNode ? track(det.game, levelDb(gameAn), 2.5, dt, 15) : 0;
   const zm = micNode ? track(det.mic, levelDb(micAn), 3, dt, 15) : 0;
+  const zd = discordNode ? track(det.discord, levelDb(discordAn), 3, dt, 15) : 0;
   let zv = 0;
   if (src.game && tickNo % 2 === 0) {
     motX.drawImage(src.game, 0, 0, 48, 27);
@@ -595,6 +702,7 @@ function detect(dt) {
     ['game', S.useGame && det.game.x > -50 ? Math.max(0, zg) : 0],
     ['mic', S.useMic && det.mic.x > -48 ? Math.max(0, zm) * 1.1 : 0],
     ['motion', S.useMotion ? Math.max(0, zv) * 0.7 : 0],
+    ['discord', S.useDiscord && det.discord.x > -48 ? Math.max(0, zd) * 0.9 : 0],
   ].sort((a, b) => b[1] - a[1]);
   const score = parts[0][1] + 0.5 * parts[1][1];
   det.smooth = det.smooth * 0.5 + score * 0.5;
@@ -602,7 +710,7 @@ function detect(dt) {
   const t = performance.now();
   if (t > det.warmUntil && t > det.coolUntil && det.smooth > threshold()) {
     det.coolUntil = t + 2500;
-    triggerClip({ game: 'Loud moment', mic: 'Your reaction', motion: 'Fast action' }[parts[0][0]], det.smooth);
+    triggerClip({ game: 'Loud moment', mic: 'Your reaction', motion: 'Fast action', discord: 'Squad reaction' }[parts[0][0]], det.smooth);
   }
 }
 const threshold = () => 9 - S.sensitivity * 0.65;
@@ -714,7 +822,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const spark = $('#spark'), sx = spark.getContext('2d');
 function updateHud() {
   const th = threshold();
-  for (const k of ['game', 'mic', 'motion']) {
+  for (const k of ['game', 'mic', 'discord', 'motion']) {
     const st = det[k], bar = $('#m_' + k);
     const z = Math.max(0, st.z);
     bar.style.width = Math.min(100, z / (th * 1.3) * 100) + '%';
@@ -735,6 +843,17 @@ function updateHud() {
     $('#recTime').textContent = `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
     $('#recInfo').textContent = `${rec.pending.length ? '✂ clipping… · ' : ''}${rec.clipsMade} clips${rec.dropped ? ' · ' + rec.dropped + ' dropped frames' : ''}${rec.writer ? ' · session ' + (rec.writer.bytes / 1e6).toFixed(0) + ' MB' : ''}`;
   } else { $('#recTime').textContent = ''; $('#recInfo').textContent = ''; }
+  if (limiter) {
+    const f = db => (db >= 0 ? '+' : '−') + Math.abs(db).toFixed(1) + ' dB';
+    const parts = [];
+    if (gameNode) parts.push('Game ' + f(AUTOMIX.game.db - (AUTOMIX.talking ? S.duck : 0)));
+    if (micNode) parts.push('Mic ' + f(AUTOMIX.mic.db));
+    if (discordNode) parts.push('Discord ' + f(AUTOMIX.discord.db));
+    const red = limiter.reduction;
+    $('#mixInfo').textContent = !S.autoMix ? 'Off (limiter still on)' : parts.length
+      ? parts.join(' · ') + (AUTOMIX.talking && S.duck ? ' · 🗣 ducking' : '') + (red < -1 ? ` · limiting ${red.toFixed(0)} dB` : '')
+      : 'Waiting for audio sources';
+  }
   const warm = performance.now() < det.warmUntil;
   $('#detState').textContent = warm ? 'Learning baseline…' : (rec ? 'Watching for highlights' : 'Live meter (not recording)');
 }
@@ -758,6 +877,10 @@ function boot() {
   $('#micSel').onchange = e => { localStorage.setItem('gcg.mic', e.target.value); setMic(e.target.value); };
   $('#camSel').onchange = e => { localStorage.setItem('gcg.cam', e.target.value); setCamera(e.target.value); };
   $('#devBtn').onclick = async () => { await fillDevices(true); setMic($('#micSel').value); setCamera($('#camSel').value); };
+  $('#discordSel').onchange = e => { localStorage.setItem('gcg.discord', e.target.value); setDiscordDevice(e.target.value); };
+  $('#discordOutSel').onchange = e => { localStorage.setItem('gcg.discordOut', e.target.value); setDiscordMonitor(e.target.value); };
+  $('#discordTabBtn').onclick = shareDiscordTab;
+  $('#discordStopBtn').onclick = () => { $('#discordSel').value = ''; localStorage.setItem('gcg.discord', ''); stopDiscord(); };
   $('#recBtn').onclick = () => rec ? stopRecording() : startRecording();
   $('#clipBtn').onclick = () => triggerClip('Manual', 10);
   $('#resetBtn').onclick = () => { if (confirm('Reset all layout and detection settings?')) { localStorage.removeItem('gcg.settings'); location.reload(); } };
@@ -774,6 +897,7 @@ function boot() {
     // re-open last devices only if permission was already granted (labels visible)
     if ($('#micSel').value) setMic($('#micSel').value);
     if ($('#camSel').value) setCamera($('#camSel').value);
+    if ($('#discordSel').value) setDiscordDevice($('#discordSel').value);
   });
   if (S.voice) setVoice(true);
   if (!window.VideoEncoder || !window.MediaStreamTrackProcessor) $('#unsupported').style.display = '';
