@@ -6,6 +6,7 @@ Live at **https://ttv.2guysandabusiness.com**
 
 ## What it does
 - **Capture**: game screen with system audio, a webcam and a microphone.
+- **Clean mic**: AI noise removal (RNNoise), an automatic noise gate that learns your room's noise level, and browser auto-gain off by default.
 - **Discord audio (optional)**: captures the Discord app's own audio, its own track with volume and meter. Friends' reactions can trigger clips too. The same helper can also capture the game app's audio, so you don't have to share system audio (which would include Discord twice).
 - **Auto mixer**: levels game, mic and Discord toward a steady loudness, lowers the game while anyone talks, and limits the master so recordings don't clip.
 - **Layouts**: Stacked (cam on top, game below), Cam bubble, Split and Game only. Each has zoom/pan controls, a handle tag, an accent colour, and an overlay showing where TikTok/Reels buttons will cover the video.

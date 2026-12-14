@@ -153,6 +153,10 @@
       <div class="field"><label>Microphone</label><select id="micSel"><option value="">None</option></select></div>
       <div id="devHint" class="row"><button id="devBtn">Allow camera &amp; mic</button><span class="hint" style="margin:0">to list your devices</span></div>
       <div class="field"><label>Mic volume <output data-for="micVol"></output></label><input type="range" min="0" max="2" step="0.05" data-key="micVol"></div>
+      <div class="field"><label>Background noise removal</label>
+        <select data-key="micNR"><option value="strong">Strong (AI, removes fans, keyboards, hum)</option><option value="browser">Standard (browser)</option><option value="off">Off</option></select></div>
+      <div class="field"><label>Noise gate <span><span id="gateInfo" class="hint" style="margin:0"></span> <output data-for="gate"></output></span></label><input type="range" min="0" max="10" step="1" data-key="gate"></div>
+      <label class="check"><input type="checkbox" data-key="micAgc"> Browser auto-gain (boosts quiet mics, and their noise)</label>
     </section>
 
     <section>

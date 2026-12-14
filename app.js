@@ -9,7 +9,7 @@ const $$ = s => Array.from(document.querySelectorAll(s));
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   layout: 'stack', gameZoom: 1, gamePanX: 0.5, gamePanY: 0.5, camZoom: 1.2, camPanX: 0.5, camPanY: 0.4,
-  mirror: true, camSize: 0.36, handle: '', accent: '#ff2d55', gameVol: 1, micVol: 1, discordVol: 1, useDiscord: false, discordApp: 'Discord.exe', discordOn: false, gameApp: '', autoMix: true, duck: 8, autoSubs: true,
+  mirror: true, camSize: 0.36, handle: '', accent: '#ff2d55', gameVol: 1, micVol: 1, discordVol: 1, useDiscord: false, discordApp: 'Discord.exe', discordOn: false, gameApp: '', autoMix: true, duck: 8, autoSubs: true, micNR: 'strong', gate: 5, micAgc: false,
   fps: 30, bitrate: 8, pre: 20, post: 6, sensitivity: 6,
   useGame: true, useMic: true, useMotion: true, voice: false, saveSession: false, safeZone: true,
 };
@@ -41,6 +41,7 @@ function bindSettings() {
 function fmtSetting(k, v) {
   if (k === 'pre' || k === 'post') return v + ' s';
   if (k === 'duck') return v ? '−' + v + ' dB' : 'off';
+  if (k === 'gate') return v ? v + '/10' : 'off';
   if (k === 'bitrate') return v + ' Mbps';
   if (/Vol$/.test(k)) return Math.round(v * 100) + '%';
   if (k === 'camSize') return Math.round(v * 100) + '%';
@@ -54,6 +55,8 @@ function onSettingChanged(k) {
   if (k === 'gameVol' && gameGain) gameGain.gain.value = S.gameVol;
   if (k === 'micVol' && micGain) micGain.gain.value = S.micVol;
   if (k === 'discordVol' && discordGain) discordGain.gain.value = S.discordVol;
+  if (k === 'gate') rebuildMicChain();
+  if (k === 'micNR' || k === 'micAgc') { rebuildMicChain(); if ($('#micSel').value) setMic($('#micSel').value); }
   if (k === 'voice') setVoice(S.voice);
   if (k === 'safeZone') $('#safe').style.display = S.safeZone ? '' : 'none';
   if (k === 'fps') { if (!rec) startTicker(); }
@@ -137,10 +140,12 @@ async function setMic(deviceId) {
   if (!deviceId) return;
   try {
     src.micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { deviceId: deviceId === 'default' ? undefined : { exact: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { deviceId: deviceId === 'default' ? undefined : { exact: deviceId }, echoCancellation: true,
+        noiseSuppression: S.micNR === 'browser', autoGainControl: !!S.micAgc },
     });
     actx.resume();
     attachAudio('mic', src.micStream);
+    loadMicCleanup();
   } catch (e) { toast('Microphone failed: ' + e.message); }
 }
 // App audio via the AppAudioBridge helper (helper/AppAudioBridge.exe): Windows per-app capture streamed over a
@@ -319,6 +324,7 @@ function ensureAudio() {
   mixDest = actx.createMediaStreamDestination(); mixDest.channelCount = 2;
   gameGain = actx.createGain(); gameGain.gain.value = S.gameVol;
   micGain = actx.createGain(); micGain.gain.value = S.micVol;
+  micIn = actx.createGain(); micIn.connect(micGain); // mic → [RNNoise] → [gate] → mic volume
   gameAn = actx.createAnalyser(); gameAn.fftSize = 2048;
   micAn = actx.createAnalyser(); micAn.fftSize = 2048;
   discordGain = actx.createGain(); discordGain.gain.value = S.discordVol;
@@ -331,6 +337,68 @@ function ensureAudio() {
     autoG[k] = actx.createGain(); g.connect(autoG[k]).connect(limiter);
   }
   gameGain.connect(gameAn); micGain.connect(micAn); discordGain.connect(discordAn);
+}
+
+// ---------------------------------------------------------------- mic cleanup: RNNoise + noise gate
+let micIn = null, rnnoiseNode = null, gateNode = null, micCleanupLoading = null;
+const gateState = { open: false, floor: -90, db: -90 };
+const NS_BASE = 'https://cdn.jsdelivr.net/npm/@sapphi-red/web-noise-suppressor@0.3.5/dist/';
+const GATE_WORKLET = `
+class AutoGate extends AudioWorkletProcessor {
+  constructor() {
+    super(); this.on = true; this.margin = 10; this.range = -25; this.floor = -70; this.g = 1; this.hold = 0; this.open = false; this.t = 0; this.db = -90;
+    this.port.onmessage = e => Object.assign(this, e.data);
+  }
+  process(ins, outs) {
+    const i = ins[0], o = outs[0];
+    if (!i || !i.length) return true;
+    const n = i[0].length, dt = n / sampleRate;
+    let s = 0; for (const ch of i) for (let k = 0; k < n; k++) s += ch[k] * ch[k];
+    const db = 10 * Math.log10(s / (n * i.length) + 1e-12);
+    this.db = db;
+    // noise floor: drops quickly to quiet moments, creeps up slowly (only while the gate is closed)
+    if (db < this.floor) this.floor += (db - this.floor) * Math.min(1, dt / 0.08);
+    else if (!this.open) this.floor += Math.min(db - this.floor, 1.5 * dt);
+    const thr = Math.max(this.floor + this.margin, -75);
+    if (db > thr) { this.open = true; this.hold = 0.25; } else if ((this.hold -= dt) <= 0) this.open = false;
+    const target = !this.on || this.open ? 1 : Math.pow(10, this.range / 20);
+    const a = Math.exp(-1 / (sampleRate * (target > this.g ? 0.004 : 0.12)));
+    for (let k = 0; k < n; k++) {
+      this.g = target + (this.g - target) * a;
+      for (let c = 0; c < o.length; c++) o[c][k] = (i[c] || i[0])[k] * this.g;
+    }
+    if ((this.t += dt) > 0.1) { this.t = 0; this.port.postMessage({ open: this.open, floor: this.floor, db: this.db }); }
+    return true;
+  }
+}
+registerProcessor('auto-gate', AutoGate);`;
+
+function loadMicCleanup() {
+  if (micCleanupLoading) return micCleanupLoading;
+  micCleanupLoading = (async () => {
+    try {
+      await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([GATE_WORKLET], { type: 'text/javascript' })));
+      gateNode = new AudioWorkletNode(actx, 'auto-gate', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      gateNode.port.onmessage = e => Object.assign(gateState, e.data);
+    } catch (e) { console.warn('gate', e); }
+    try {
+      const M = await import(NS_BASE + 'index.js');
+      const wasm = await M.loadRnnoise({ url: NS_BASE + 'rnnoise.wasm', simdUrl: NS_BASE + 'rnnoise_simd.wasm' });
+      await actx.audioWorklet.addModule(NS_BASE + 'rnnoise/workletProcessor.js');
+      rnnoiseNode = new M.RnnoiseWorkletNode(actx, { wasmBinary: wasm, maxChannels: 1 });
+    } catch (e) { console.warn('rnnoise', e); toast('Strong noise removal could not load (offline?). Using the browser’s instead.'); }
+    rebuildMicChain();
+  })();
+  return micCleanupLoading;
+}
+function rebuildMicChain() {
+  if (!micIn) return;
+  for (const n of [micIn, rnnoiseNode, gateNode]) if (n) try { n.disconnect(); } catch (_) {}
+  const chain = [micIn];
+  if (S.micNR === 'strong' && rnnoiseNode) chain.push(rnnoiseNode);
+  if (gateNode) { chain.push(gateNode); gateNode.port.postMessage({ on: S.gate > 0, margin: 4 + S.gate * 1.4, range: -(8 + S.gate * 3.5) }); }
+  chain.push(micGain);
+  for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1]);
 }
 
 // ---------------------------------------------------------------- auto mixer
@@ -353,7 +421,11 @@ function autoMix(dt) {
   for (const k of ['game', 'mic', 'discord']) {
     const a = AUTOMIX[k], x = det[k].x;
     if (!live[k]) { a.lvl = null; continue; }
-    if (x > -55) { // only learn loudness while the source is actually making sound
+    // Only learn loudness while the source is really active. For voices that means clearly above their own
+    // background level (and the gate open), so steady room/fan noise never gets boosted.
+    const voiceOn = k === 'game' ? x > -55
+      : x > -50 && x > (det[k].m ?? -60) + 8 && (k !== 'mic' || !gateNode || S.gate <= 0 || gateState.open);
+    if (voiceOn) {
       a.lvl = a.lvl === null ? x : a.lvl + Math.min(1, dt / 3) * (x - a.lvl);
       const want = Math.max(-12, Math.min(12, a.target - a.lvl));
       const rate = (want < a.db ? 6 : 1.5) * dt; // drop fast, rise slowly
@@ -380,7 +452,7 @@ function attachAudio(kind, stream) {
   if (!stream) return;
   if (!(stream instanceof AudioNode) && !stream.getAudioTracks().length) return;
   const n = stream instanceof AudioNode ? stream : actx.createMediaStreamSource(stream);
-  n.connect({ game: gameGain, mic: micGain, discord: discordGain }[kind]);
+  n.connect({ game: gameGain, mic: micIn, discord: discordGain }[kind]);
   if (kind === 'game') gameNode = n; else if (kind === 'mic') micNode = n; else discordNode = n;
 }
 function levelDb(an) {
@@ -904,6 +976,8 @@ function updateHud() {
     $('#recTime').textContent = `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
     $('#recInfo').textContent = `${rec.pending.length ? '✂ clipping… · ' : ''}${rec.clipsMade} clips${rec.dropped ? ' · ' + rec.dropped + ' dropped frames' : ''}${rec.writer ? ' · session ' + (rec.writer.bytes / 1e6).toFixed(0) + ' MB' : ''}`;
   } else { $('#recTime').textContent = ''; $('#recInfo').textContent = ''; }
+  $('#gateInfo').textContent = micNode && gateNode && S.gate > 0
+    ? (gateState.open ? '🟢 open' : '⚪ closed') + ` · noise ${gateState.floor.toFixed(0)} dB` : '';
   if (limiter) {
     const f = db => (db >= 0 ? '+' : '−') + Math.abs(db).toFixed(1) + ' dB';
     const parts = [];
