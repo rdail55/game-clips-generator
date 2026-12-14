@@ -70,6 +70,10 @@
   .meter { display:grid; grid-template-columns:70px 1fr; align-items:center; gap:8px; margin:5px 0; font-size:12px; color:var(--mute); }
   .bar { height:8px; background:#0f0f15; border-radius:4px; overflow:hidden; }
   .bar i { display:block; height:100%; width:0; background:linear-gradient(90deg, #5b7cff, var(--accent)); transition:width .1s; }
+  .lvl { display:grid; grid-template-columns:70px 1fr 48px; align-items:center; gap:8px; margin:5px 0; font-size:12px; color:var(--mute); }
+  .lvl b { font-weight:400; text-align:right; font-variant-numeric:tabular-nums; }
+  .lbar { height:8px; background:linear-gradient(90deg, #0f0f15 0 80%, #1d1a10 80% 95%, #241215 95%); border-radius:4px; overflow:hidden; }
+  .lbar i { display:block; height:100%; width:0; }
   #spark { width:100%; height:56px; background:#0f0f15; border-radius:6px; margin-top:6px; }
 
   /* clips */
@@ -179,8 +183,13 @@
       <h2>Auto mixer</h2>
       <label class="check"><input type="checkbox" data-key="autoMix"> Balance levels automatically</label>
       <div class="field"><label>Lower game while talking <output data-for="duck"></output></label><input type="range" min="0" max="18" step="1" data-key="duck"></div>
+      <div class="lvl"><span>Game</span><div class="lbar"><i id="lv_game"></i></div><b id="lvt_game"></b></div>
+      <div class="lvl"><span>Mic</span><div class="lbar"><i id="lv_mic"></i></div><b id="lvt_mic"></b></div>
+      <div class="lvl"><span>Discord</span><div class="lbar"><i id="lv_discord"></i></div><b id="lvt_discord"></b></div>
+      <div class="lvl"><span>Recording</span><div class="lbar"><i id="lv_master"></i></div><b id="lvt_master"></b></div>
       <div id="mixInfo" class="status"></div>
-      <p class="hint">Each source is nudged toward a steady loudness: voice loudest, Discord a bit under, game underneath. While you or your friends talk, the game dips by the amount above. A limiter keeps the recording from clipping. Your volume sliders still apply first.</p>
+      <p class="hint">Each source is nudged toward a steady loudness: voice loudest, Discord a bit under, game underneath. While you or your friends talk, the game dips by the amount above. A limiter keeps the recording from clipping. Your volume sliders still apply first.<br>
+        Game sound captured from Windows comes in <i>before</i> your Windows volume knob, so it can be much louder than what you hear. The mixer can pull it down by up to 24 dB; if it's still too hot, lower <b>Game volume</b>.</p>
     </section>
 
     <section>
@@ -225,7 +234,8 @@
   <div class="col">
     <section>
       <h2>Auto highlights</h2>
-      <div class="meter"><span>Game audio</span><div class="bar"><i id="m_game"></i></div></div>
+      <p class="hint" style="margin:0 0 4px">Hype, not volume: how unusual each signal is right now. A full bar means clip-worthy. Volume levels are under Auto mixer.</p>
+      <div class="meter"><span>Game</span><div class="bar"><i id="m_game"></i></div></div>
       <div class="meter"><span>Your voice</span><div class="bar"><i id="m_mic"></i></div></div>
       <div class="meter"><span>Discord</span><div class="bar"><i id="m_discord"></i></div></div>
       <div class="meter"><span>Action</span><div class="bar"><i id="m_motion"></i></div></div>
@@ -240,7 +250,8 @@
         <label class="check"><input type="checkbox" data-key="useMotion"> Action</label>
       </div>
       <label class="check"><input type="checkbox" data-key="voice"> Say “clip that” to clip</label>
-      <p class="hint" style="margin-top:0">Chrome sends voice-command audio to Google's speech service.</p>
+      <div id="voiceInfo" class="status" style="margin-top:0"></div>
+      <p class="hint" style="margin-top:2px">Listens to the mic picked in this app, on your PC (nothing is sent anywhere). The first time, it downloads a ~40 MB speech model. Say it as its own short phrase: “clip that!”</p>
     </section>
 
     <section>

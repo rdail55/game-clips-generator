@@ -146,6 +146,7 @@ async function setMic(deviceId) {
     actx.resume();
     attachAudio('mic', src.micStream);
     loadMicCleanup();
+    voiceStatus();
   } catch (e) { toast('Microphone failed: ' + e.message); }
 }
 // App audio via the AppAudioBridge helper (helper/AppAudioBridge.exe): Windows per-app capture streamed over a
@@ -335,7 +336,9 @@ function ensureAudio() {
   limiter.connect(mixDest);
   for (const [k, g] of [['game', gameGain], ['mic', micGain], ['discord', discordGain]]) {
     autoG[k] = actx.createGain(); g.connect(autoG[k]).connect(limiter);
+    postAn[k] = actx.createAnalyser(); postAn[k].fftSize = 2048; autoG[k].connect(postAn[k]); // what actually goes in the recording
   }
+  postAn.master = actx.createAnalyser(); postAn.master.fftSize = 2048; limiter.connect(postAn.master);
   gameGain.connect(gameAn); micGain.connect(micAn); discordGain.connect(discordAn);
 }
 
@@ -347,7 +350,25 @@ const GATE_WORKLET = `
 class AutoGate extends AudioWorkletProcessor {
   constructor() {
     super(); this.on = true; this.margin = 10; this.range = -25; this.floor = -70; this.g = 1; this.hold = 0; this.open = false; this.t = 0; this.db = -90;
+    // voice-command listening: hand short bursts of speech (0.4–3 s) to the main thread
+    this.listen = false; this.pre = new Float32Array(Math.round(sampleRate * 0.3)); this.preW = 0; this.rec = null; this.recN = 0; this.skip = false;
     this.port.onmessage = e => Object.assign(this, e.data);
+  }
+  snippets(mono, n) {
+    const P = this.pre.length;
+    if (this.open && !this.skip) {
+      if (!this.rec) { this.rec = new Float32Array(sampleRate * 3); for (let k = 0; k < P; k++) this.rec[k] = this.pre[(this.preW + k) % P]; this.recN = P; }
+      if (this.recN + n <= this.rec.length) { this.rec.set(mono, this.recN); this.recN += n; }
+      else { this.rec = null; this.skip = true; } // too long to be a command; ignore until quiet
+    } else if (!this.open) {
+      this.skip = false;
+      if (this.rec) {
+        const dur = this.recN / sampleRate;
+        if (dur >= 0.4 && dur <= 3) { const s = this.rec.slice(0, this.recN); this.port.postMessage({ snippet: s }, [s.buffer]); }
+        this.rec = null;
+      }
+    }
+    for (let k = 0; k < n; k++) { this.pre[this.preW] = mono[k]; this.preW = (this.preW + 1) % P; }
   }
   process(ins, outs) {
     const i = ins[0], o = outs[0];
@@ -359,8 +380,10 @@ class AutoGate extends AudioWorkletProcessor {
     // noise floor: drops quickly to quiet moments, creeps up slowly (only while the gate is closed)
     if (db < this.floor) this.floor += (db - this.floor) * Math.min(1, dt / 0.08);
     else if (!this.open) this.floor += Math.min(db - this.floor, 1.5 * dt);
-    const thr = Math.max(this.floor + this.margin, -75);
+    // never below -58 dBFS: noise-removal leaves faint tails that would otherwise hold the gate open
+    const thr = Math.max(this.floor + this.margin, -58);
     if (db > thr) { this.open = true; this.hold = 0.25; } else if ((this.hold -= dt) <= 0) this.open = false;
+    if (this.listen) this.snippets(i[0], n);
     const target = !this.on || this.open ? 1 : Math.pow(10, this.range / 20);
     const a = Math.exp(-1 / (sampleRate * (target > this.g ? 0.004 : 0.12)));
     for (let k = 0; k < n; k++) {
@@ -379,7 +402,8 @@ function loadMicCleanup() {
     try {
       await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([GATE_WORKLET], { type: 'text/javascript' })));
       gateNode = new AudioWorkletNode(actx, 'auto-gate', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-      gateNode.port.onmessage = e => Object.assign(gateState, e.data);
+      gateNode.port.onmessage = e => { if (e.data.snippet) onVoiceSnippet(e.data.snippet); else Object.assign(gateState, e.data); };
+      gateNode.port.postMessage({ listen: !!S.voice });
     } catch (e) { console.warn('gate', e); }
     try {
       const M = await import(NS_BASE + 'index.js');
@@ -404,7 +428,13 @@ function rebuildMicChain() {
 // ---------------------------------------------------------------- auto mixer
 // Levels each source toward a target loudness, ducks the game while anyone talks, and limits the master.
 let limiter = null;
-const autoG = {};
+const autoG = {}, postAn = {};
+const levelHold = {};
+function peakDb(an) {
+  an.getFloatTimeDomainData(anBuf);
+  let p = 0; for (let i = 0; i < anBuf.length; i++) { const v = Math.abs(anBuf[i]); if (v > p) p = v; }
+  return 20 * Math.log10(p + 1e-9);
+}
 const AUTOMIX = {
   game: { target: -24, db: 0, lvl: null }, mic: { target: -18, db: 0, lvl: null }, discord: { target: -21, db: 0, lvl: null },
   talking: false, talkHold: 0,
@@ -427,7 +457,7 @@ function autoMix(dt) {
       : x > -50 && x > (det[k].m ?? -60) + 8 && (k !== 'mic' || !gateNode || S.gate <= 0 || gateState.open);
     if (voiceOn) {
       a.lvl = a.lvl === null ? x : a.lvl + Math.min(1, dt / 3) * (x - a.lvl);
-      const want = Math.max(-12, Math.min(12, a.target - a.lvl));
+      const want = Math.max(-24, Math.min(12, a.target - a.lvl)); // can pull a very hot game down a long way
       const rate = (want < a.db ? 6 : 1.5) * dt; // drop fast, rise slowly
       a.db += Math.max(-rate, Math.min(rate, want - a.db));
     }
@@ -732,10 +762,11 @@ function housekeeping() {
   }
 }
 
-function triggerClip(reason, score) {
+// atPerf: optional performance.now() time the moment happened (voice commands arrive a moment late)
+function triggerClip(reason, score, atPerf) {
   flashMarker(reason);
   if (!rec || !rec.running) return;
-  const R = rec, now = nowUs();
+  const R = rec, now = atPerf ? Math.min(nowUs(), (atPerf - R.t0) * 1000) : nowUs();
   const open = R.pending.find(c => now <= c.endUs + 1e6);
   if (open) {
     open.endUs = Math.min(open.startUs + MAX_CLIP_S * 1e6, Math.max(open.endUs, now + S.post * 1e6));
@@ -802,11 +833,16 @@ const motC = new OffscreenCanvas(48, 27), motX = motC.getContext('2d', { willRea
 let prevLum = null;
 
 function track(st, x, floor, dt, tau) {
+  if (x < -100) { st.x = x; st.z = 0; return 0; } // digital silence (nothing playing yet): don't learn from it
   if (st.m === null) { st.m = x; st.d = floor; }
   const d = Math.max(st.d, floor);
   const z = (x - st.m) / d;
-  const xc = Math.min(x, st.m + 2.5 * d); // spikes barely move the baseline
-  const a = Math.min(1, dt / tau);
+  // Short spikes barely move the baseline, but a level that stays up for 4 s is the new normal
+  // (game audio starting, a louder scene), so adapt quickly instead of reading it as a huge spike.
+  st.over = z > 2.5 ? (st.over || 0) + dt : 0;
+  const sustained = st.over > 4;
+  const xc = sustained ? x : Math.min(x, st.m + 2.5 * d);
+  const a = Math.min(1, dt / (sustained ? 1.5 : tau));
   st.m += a * (xc - st.m);
   st.d += a * (Math.abs(xc - st.m) - st.d);
   st.x = x; st.z = z;
@@ -814,7 +850,7 @@ function track(st, x, floor, dt, tau) {
 }
 function detect(dt) {
   if (!actx) return;
-  const zg = gameNode ? track(det.game, levelDb(gameAn), 2.5, dt, 15) : 0;
+  const zg = gameNode ? track(det.game, levelDb(gameAn), 3, dt, 15) : 0;
   const zm = micNode ? track(det.mic, levelDb(micAn), 3, dt, 15) : 0;
   const zd = discordNode ? track(det.discord, levelDb(discordAn), 3, dt, 15) : 0;
   let zv = 0;
@@ -847,24 +883,65 @@ function detect(dt) {
 }
 const threshold = () => 9 - S.sensitivity * 0.65;
 
-// voice command ("clip that") — uses the browser's speech service
-let recog = null;
-function setVoice(on) {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!on) { if (recog) { recog.onend = null; recog.abort(); recog = null; } return; }
-  if (!SR) { toast('Voice commands are not supported in this browser'); return; }
-  recog = new SR(); recog.continuous = true; recog.interimResults = true; recog.lang = 'en-US';
-  let lastHit = 0;
-  recog.onresult = e => {
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      if (/\bclip (that|it|this)\b/i.test(e.results[i][0].transcript) && performance.now() - lastHit > 4000) {
-        lastHit = performance.now(); triggerClip('"Clip that"', 99);
-      }
+// voice command ("clip that") — on-device Whisper (tiny.en) listening to the app's own, cleaned-up mic.
+// The noise gate hands over short bursts of speech; nothing leaves the PC.
+const CMD_WORKER = `
+import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5';
+env.allowLocalModels = false;
+let asr = null;
+self.onmessage = async e => {
+  try {
+    if (!asr) {
+      self.postMessage({ stage: 'loading' });
+      asr = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-tiny.en', { device: 'wasm', dtype: 'q8' });
+      self.postMessage({ stage: 'ready' });
     }
-  };
-  recog.onerror = e => { if (e.error === 'not-allowed') { toast('Voice: microphone permission denied'); S.voice = false; } };
-  recog.onend = () => { if (S.voice && recog) setTimeout(() => { try { recog.start(); } catch (_) {} }, 300); };
-  try { recog.start(); } catch (_) {}
+    if (e.data.warm) return;
+    const r = await asr(e.data.pcm);
+    self.postMessage({ text: r.text || '' });
+  } catch (err) { self.postMessage({ error: String((err && err.message) || err) }); }
+};`;
+const voice = { worker: null, busy: false, at: 0, state: 'off', heard: '' };
+const CLIP_CMD = /\b(clip|clipped|clips|klip|flip)\s*(that|it|this|dat|dad)\b|\bclip\s*that\b/i;
+function voiceStatus() {
+  const el = $('#voiceInfo'); if (!el) return;
+  if (!S.voice) { el.textContent = ''; return; }
+  const parts = [];
+  if (voice.state === 'loading') parts.push('Downloading speech model (one time)…');
+  else if (voice.state === 'error') parts.push('Speech model failed to load');
+  else if (!micNode) parts.push('Pick your microphone above. “Clip that” listens to it.');
+  else parts.push('Listening');
+  if (voice.heard) parts.push(`heard: “${voice.heard}”`);
+  el.textContent = parts.join(' · ');
+}
+function setVoice(on) {
+  if (gateNode) gateNode.port.postMessage({ listen: !!on });
+  if (on && !voice.worker) {
+    voice.worker = new Worker(URL.createObjectURL(new Blob([CMD_WORKER], { type: 'text/javascript' })), { type: 'module' });
+    voice.worker.onmessage = e => {
+      const d = e.data;
+      if (d.stage) voice.state = d.stage;
+      if (d.error) { voice.busy = false; voice.state = 'error'; console.warn('voice', d.error); }
+      if (d.text != null) {
+        voice.busy = false;
+        const t = d.text.trim();
+        if (t && !/^[\[(]/.test(t)) voice.heard = t.length > 40 ? t.slice(0, 40) + '…' : t;
+        if (CLIP_CMD.test(t)) triggerClip('"Clip that"', 99, voice.at);
+      }
+      voiceStatus();
+    };
+    voice.worker.postMessage({ warm: true });
+  }
+  if (on && micNode && !gateNode) loadMicCleanup();
+  voiceStatus();
+}
+function onVoiceSnippet(pcm48) {
+  if (!S.voice || !voice.worker || voice.busy || voice.state !== 'ready') return;
+  voice.busy = true;
+  voice.at = performance.now() - (pcm48.length / 48000) * 1000; // when they started speaking
+  const n = Math.floor(pcm48.length / 3), pcm = new Float32Array(n); // 48 kHz → 16 kHz
+  for (let i = 0; i < n; i++) pcm[i] = (pcm48[3 * i] + pcm48[3 * i + 1] + pcm48[3 * i + 2]) / 3;
+  voice.worker.postMessage({ pcm }, [pcm.buffer]);
 }
 
 // ---------------------------------------------------------------- output folder
@@ -979,6 +1056,16 @@ function updateHud() {
   $('#gateInfo').textContent = micNode && gateNode && S.gate > 0
     ? (gateState.open ? '🟢 open' : '⚪ closed') + ` · noise ${gateState.floor.toFixed(0)} dB` : '';
   if (limiter) {
+    // real levels of what goes into the recording (peak dBFS, with a short hold)
+    for (const k of ['game', 'mic', 'discord', 'master']) {
+      const live = k === 'master' || { game: gameNode, mic: micNode, discord: discordNode }[k];
+      const db = live ? Math.max(-60, peakDb(postAn[k])) : -60;
+      levelHold[k] = Math.max(db, (levelHold[k] ?? -60) - 2);
+      const v = levelHold[k], bar = $('#lv_' + k);
+      bar.style.width = ((v + 60) / 60 * 100) + '%';
+      bar.style.background = v > -3 ? '#ff4d4d' : v > -12 ? '#ffc23d' : '#3ddc97';
+      $('#lvt_' + k).textContent = live ? (v <= -59.5 ? '—' : v.toFixed(0) + ' dB') : 'off';
+    }
     const f = db => (db >= 0 ? '+' : '−') + Math.abs(db).toFixed(1) + ' dB';
     const parts = [];
     if (gameNode) parts.push('Game ' + f(AUTOMIX.game.db - (AUTOMIX.talking ? S.duck : 0)));
