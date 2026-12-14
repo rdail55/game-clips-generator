@@ -9,7 +9,7 @@ const $$ = s => Array.from(document.querySelectorAll(s));
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   layout: 'stack', gameZoom: 1, gamePanX: 0.5, gamePanY: 0.5, camZoom: 1.2, camPanX: 0.5, camPanY: 0.4,
-  mirror: true, camSize: 0.36, handle: '', accent: '#ff2d55', gameVol: 1, micVol: 1, discordVol: 1, useDiscord: false, autoMix: true, duck: 8,
+  mirror: true, camSize: 0.36, handle: '', accent: '#ff2d55', gameVol: 1, micVol: 1, discordVol: 1, useDiscord: false, discordApp: 'Discord.exe', discordOn: false, gameApp: '', autoMix: true, duck: 8,
   fps: 30, bitrate: 8, pre: 20, post: 6, sensitivity: 6,
   useGame: true, useMic: true, useMotion: true, voice: false, saveSession: false, safeZone: true,
 };
@@ -102,18 +102,20 @@ function setGameStream(stream, kind) {
   const vt = stream.getVideoTracks()[0];
   vt.addEventListener('ended', () => { if (src.gameStream === stream) { stopGame(); toast('Game capture ended'); } });
   pumpFrames(vt, 'game');
-  attachAudio('game', stream);
+  const fromApp = S.gameApp && gameAppAudio && gameAppAudio.want;
+  if (!fromApp) attachAudio('game', stream);
   const hasAudio = stream.getAudioTracks().length > 0;
   $('#gameStatus').textContent = kind === 'test' ? 'Test pattern (fake game with explosions every ~12 s)'
-    : (vt.label || 'Shared') + (hasAudio ? ' · with audio' : ' · NO AUDIO (tick "Share system audio")');
-  $('#gameStatus').className = 'status ' + (hasAudio || kind === 'test' ? 'ok' : 'warn');
+    : (vt.label || 'Shared') + (fromApp ? ' · audio from ' + S.gameApp : hasAudio ? ' · with audio' : ' · NO AUDIO (tick "Share system audio", or pick the game under Game audio)');
+  $('#gameStatus').className = 'status ' + (hasAudio || fromApp || kind === 'test' ? 'ok' : 'warn');
   det.warmUntil = performance.now() + 6000;
 }
 function stopGame() {
   stopSlot('game');
   if (src.gameStream) src.gameStream.getTracks().forEach(t => t.stop());
   if (src.test) { src.test.stop(); src.test = null; }
-  src.gameStream = null; attachAudio('game', null);
+  src.gameStream = null;
+  if (!(gameAppAudio && gameAppAudio.want)) attachAudio('game', null);
   $('#gameStatus').textContent = 'No game source'; $('#gameStatus').className = 'status';
 }
 
@@ -141,56 +143,113 @@ async function setMic(deviceId) {
     attachAudio('mic', src.micStream);
   } catch (e) { toast('Microphone failed: ' + e.message); }
 }
-// Discord (optional): either an audio input such as a virtual cable Discord outputs to, or a shared Discord browser tab.
-async function setDiscordDevice(deviceId) {
-  stopDiscord();
-  if (!deviceId) return;
-  ensureAudio();
-  try {
-    const s = await navigator.mediaDevices.getUserMedia({
-      audio: { deviceId: deviceId === 'default' ? undefined : { exact: deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
-    setDiscordStream(s, s.getAudioTracks()[0].label || 'Audio device');
-  } catch (e) { toast('Discord audio device failed: ' + e.message); $('#discordSel').value = ''; }
+// App audio via the AppAudioBridge helper (helper/AppAudioBridge.exe): Windows per-app capture streamed over a
+// local WebSocket. Used for Discord, and optionally for the game's own sound.
+const BRIDGE = '127.0.0.1:8791';
+const PCM_WORKLET = `
+class PcmPlayer extends AudioWorkletProcessor {
+  constructor() {
+    super(); this.len = 48000 * 2 * 2; this.buf = new Float32Array(this.len); this.w = 0; this.r = 0; this.n = 0; this.on = false;
+    this.port.onmessage = e => {
+      const a = new Int16Array(e.data), L = this.len;
+      for (let i = 0; i < a.length; i++) { this.buf[this.w] = a[i] / 32768; this.w = (this.w + 1) % L; }
+      this.n = Math.min(L, this.n + a.length);
+      const max = 48000 * 2 * 0.3, keep = 48000 * 2 * 0.08;
+      if (this.n > max) { const drop = (this.n - keep) & ~1; this.r = (this.r + drop) % L; this.n -= drop; } // stay near real time
+    };
+  }
+  process(_, outs) {
+    const L = outs[0][0], R = outs[0][1] || outs[0][0], len = this.len;
+    if (!this.on) { if (this.n < 48000 * 2 * 0.04) { L.fill(0); R.fill(0); return true; } this.on = true; }
+    for (let i = 0; i < L.length; i++) {
+      if (this.n >= 2) { L[i] = this.buf[this.r]; R[i] = this.buf[(this.r + 1) % len]; this.r = (this.r + 2) % len; this.n -= 2; }
+      else { L[i] = 0; R[i] = 0; this.on = false; }
+    }
+    return true;
+  }
 }
-async function shareDiscordTab() {
-  ensureAudio(); actx.resume();
-  let s;
-  try {
-    s = await navigator.mediaDevices.getDisplayMedia({
-      video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
-      preferCurrentTab: false, selfBrowserSurface: 'exclude', systemAudio: 'exclude',
-    });
-  } catch (e) { if (e.name !== 'NotAllowedError') toast('Share failed: ' + e.message); return; }
-  s.getVideoTracks().forEach(t => t.stop()); // only the sound is used
-  if (!s.getAudioTracks().length) { toast('No audio came with that share. Pick the Discord tab and tick "Share tab audio".'); return; }
-  stopDiscord();
-  $('#discordSel').value = '';
-  setDiscordStream(s, 'Discord tab');
+registerProcessor('pcm-player', PcmPlayer);`;
+let workletReady = null;
+function loadWorklet() {
+  if (!workletReady) workletReady = actx.audioWorklet.addModule(URL.createObjectURL(new Blob([PCM_WORKLET], { type: 'text/javascript' })));
+  return workletReady;
 }
-function setDiscordStream(s, label) {
-  src.discordStream = s;
-  actx.resume();
-  attachAudio('discord', s);
-  s.getAudioTracks()[0].addEventListener('ended', () => { if (src.discordStream === s) { stopDiscord(); toast('Discord audio ended'); } });
-  setDiscordMonitor(localStorage.getItem('gcg.discordOut') || '');
-  $('#discordStatus').textContent = '🎧 ' + label; $('#discordStatus').className = 'status ok';
+async function bridgeApps() {
+  const r = await fetch(`http://${BRIDGE}/apps`, { cache: 'no-store' });
+  return r.json();
 }
-function stopDiscord() {
-  if (src.discordStream) src.discordStream.getTracks().forEach(t => t.stop());
-  src.discordStream = null; attachAudio('discord', null); setDiscordMonitor(null);
-  $('#discordStatus').textContent = 'Off'; $('#discordStatus').className = 'status';
+
+class AppAudio {
+  constructor(slot, statusEl, onState) { this.slot = slot; this.statusEl = statusEl; this.onState = onState || (() => {}); this.ws = null; this.node = null; this.exe = ''; this.want = false; this.retry = 0; }
+  status(t, cls) { this.statusEl.textContent = t; this.statusEl.className = 'status ' + (cls || ''); }
+  async connect(exe) {
+    this.disconnect(true);
+    this.exe = exe; this.want = true;
+    ensureAudio();
+    try { await loadWorklet(); } catch (e) { this.status('Audio worklet failed: ' + e.message, 'warn'); return; }
+    this.open();
+  }
+  open() {
+    if (!this.want) return;
+    clearTimeout(this.retry);
+    this.status('Connecting to ' + this.exe + '…');
+    let ws;
+    try { ws = new WebSocket(`ws://${BRIDGE}/capture?exe=${encodeURIComponent(this.exe)}`); }
+    catch (e) { this.fail('Can’t reach AppAudioBridge'); return; }
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    let got = false;
+    ws.onmessage = e => {
+      if (typeof e.data === 'string') {
+        const m = JSON.parse(e.data);
+        if (m.error) { this.status(m.error + ' — retrying', 'warn'); return; }
+        got = true;
+        this.node = new AudioWorkletNode(actx, 'pcm-player', { numberOfInputs: 0, outputChannelCount: [2] });
+        attachAudio(this.slot, this.node);
+        actx.resume();
+        this.status('🎧 Capturing ' + m.exe, 'ok');
+        this.onState(true);
+        return;
+      }
+      if (this.node) this.node.port.postMessage(e.data, [e.data]);
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      if (this.node) { attachAudio(this.slot, null); this.node.disconnect(); this.node = null; this.onState(false); }
+      if (this.want) this.fail(got ? this.exe + ' stopped — reconnecting…' : 'AppAudioBridge isn’t running (or ' + this.exe + ' isn’t open)');
+    };
+  }
+  fail(msg) { this.status(msg, 'warn'); clearTimeout(this.retry); this.retry = setTimeout(() => this.open(), 3000); }
+  disconnect(quiet) {
+    this.want = false; clearTimeout(this.retry);
+    const ws = this.ws; this.ws = null; if (ws) ws.close();
+    if (this.node) { attachAudio(this.slot, null); this.node.disconnect(); this.node = null; this.onState(false); }
+    if (!quiet) this.status('Off');
+  }
+  get live() { return !!this.node; }
 }
-// Optional: play Discord to a chosen output so you still hear friends when Discord outputs to a virtual cable.
-let monitorCtx = null;
-async function setDiscordMonitor(sinkId) {
-  if (monitorCtx) { monitorCtx.close().catch(() => {}); monitorCtx = null; }
-  if (sinkId == null || sinkId === '' || !src.discordStream) return;
-  try {
-    monitorCtx = new AudioContext(sinkId === 'default' ? {} : { sinkId });
-    monitorCtx.createMediaStreamSource(src.discordStream).connect(monitorCtx.destination);
-    monitorCtx.resume();
-  } catch (e) { toast('Could not play Discord on that output: ' + e.message); }
+let discordAudio, gameAppAudio;
+
+async function refreshAppLists(say) {
+  let apps = [];
+  try { apps = await bridgeApps(); $('#bridgeState').textContent = ''; }
+  catch (_) { if (say) toast('AppAudioBridge isn’t running — start AppAudioBridge.exe first'); $('#bridgeState').textContent = 'Helper not running'; }
+  const names = [...new Set(apps.map(a => a.exe).filter(n => !/^AppAudioBridge\.exe$/i.test(n)))].sort((a, b) => a.localeCompare(b));
+  const fill = (sel, first, keep) => {
+    sel.innerHTML = first;
+    const all = new Set(names); if (keep) all.add(keep);
+    for (const n of [...all].sort((a, b) => a.localeCompare(b))) { const o = document.createElement('option'); o.value = n; o.textContent = n.replace(/\.exe$/i, ''); sel.appendChild(o); }
+    if (keep) sel.value = keep;
+  };
+  fill($('#discordApp'), '', S.discordApp || 'Discord.exe');
+  fill($('#gameAudioSel'), '<option value="">From screen share</option>', S.gameApp);
+  if (!S.gameApp) $('#gameAudioSel').value = '';
+}
+function setGameAudioSource(exe) {
+  S.gameApp = exe; saveSettings();
+  if (exe) gameAppAudio.connect(exe);
+  else { gameAppAudio.disconnect(true); $('#gameAudioStatus').textContent = ''; if (src.gameStream) attachAudio('game', src.gameStream); }
 }
 
 async function fillDevices(ask) {
@@ -199,8 +258,7 @@ async function fillDevices(ask) {
     catch (e) { try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); } catch (_) {} }
   }
   const devs = await navigator.mediaDevices.enumerateDevices();
-  for (const [sel, kind, store, none] of [[$('#micSel'), 'audioinput', 'gcg.mic', 'None'], [$('#camSel'), 'videoinput', 'gcg.cam', 'None'],
-    [$('#discordSel'), 'audioinput', 'gcg.discord', 'None'], [$('#discordOutSel'), 'audiooutput', 'gcg.discordOut', 'Don’t play it']]) {
+  for (const [sel, kind, store, none] of [[$('#micSel'), 'audioinput', 'gcg.mic', 'None'], [$('#camSel'), 'videoinput', 'gcg.cam', 'None']]) {
     const cur = sel.value || localStorage.getItem(store) || '';
     sel.innerHTML = `<option value="">${none}</option>`;
     for (const d of devs.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'communications')) {
@@ -319,8 +377,9 @@ function attachAudio(kind, stream) {
   if (kind === 'game') { if (gameNode) gameNode.disconnect(); gameNode = null; }
   else if (kind === 'mic') { if (micNode) micNode.disconnect(); micNode = null; }
   else { if (discordNode) discordNode.disconnect(); discordNode = null; }
-  if (!stream || !stream.getAudioTracks().length) return;
-  const n = actx.createMediaStreamSource(stream);
+  if (!stream) return;
+  if (!(stream instanceof AudioNode) && !stream.getAudioTracks().length) return;
+  const n = stream instanceof AudioNode ? stream : actx.createMediaStreamSource(stream);
   n.connect({ game: gameGain, mic: micGain, discord: discordGain }[kind]);
   if (kind === 'game') gameNode = n; else if (kind === 'mic') micNode = n; else discordNode = n;
 }
@@ -877,10 +936,18 @@ function boot() {
   $('#micSel').onchange = e => { localStorage.setItem('gcg.mic', e.target.value); setMic(e.target.value); };
   $('#camSel').onchange = e => { localStorage.setItem('gcg.cam', e.target.value); setCamera(e.target.value); };
   $('#devBtn').onclick = async () => { await fillDevices(true); setMic($('#micSel').value); setCamera($('#camSel').value); };
-  $('#discordSel').onchange = e => { localStorage.setItem('gcg.discord', e.target.value); setDiscordDevice(e.target.value); };
-  $('#discordOutSel').onchange = e => { localStorage.setItem('gcg.discordOut', e.target.value); setDiscordMonitor(e.target.value); };
-  $('#discordTabBtn').onclick = shareDiscordTab;
-  $('#discordStopBtn').onclick = () => { $('#discordSel').value = ''; localStorage.setItem('gcg.discord', ''); stopDiscord(); };
+  discordAudio = new AppAudio('discord', $('#discordStatus'), () => { $('#discordBtn').textContent = S.discordOn ? 'Disconnect' : 'Connect'; });
+  gameAppAudio = new AppAudio('game', $('#gameAudioStatus'));
+  $('#discordBtn').onclick = () => {
+    ensureAudio(); actx.resume();
+    if (discordAudio.want) { discordAudio.disconnect(); S.discordOn = false; $('#discordBtn').textContent = 'Connect'; }
+    else { S.discordApp = $('#discordApp').value || 'Discord.exe'; S.discordOn = true; discordAudio.connect(S.discordApp); $('#discordBtn').textContent = 'Disconnect'; }
+    saveSettings();
+  };
+  $('#discordApp').onchange = () => { S.discordApp = $('#discordApp').value; saveSettings(); if (discordAudio.want) discordAudio.connect(S.discordApp); };
+  $('#gameAudioSel').onchange = e => { ensureAudio(); actx.resume(); setGameAudioSource(e.target.value); };
+  for (const b of $$('.appRefresh')) b.onclick = e => { e.preventDefault(); refreshAppLists(true); };
+  document.addEventListener('pointerdown', () => { if (actx && actx.state !== 'running') actx.resume(); });
   $('#recBtn').onclick = () => rec ? stopRecording() : startRecording();
   $('#clipBtn').onclick = () => triggerClip('Manual', 10);
   $('#resetBtn').onclick = () => { if (confirm('Reset all layout and detection settings?')) { localStorage.removeItem('gcg.settings'); location.reload(); } };
@@ -897,7 +964,10 @@ function boot() {
     // re-open last devices only if permission was already granted (labels visible)
     if ($('#micSel').value) setMic($('#micSel').value);
     if ($('#camSel').value) setCamera($('#camSel').value);
-    if ($('#discordSel').value) setDiscordDevice($('#discordSel').value);
+  });
+  refreshAppLists(false).then(() => {
+    if (S.discordOn) { discordAudio.connect(S.discordApp || 'Discord.exe'); $('#discordBtn').textContent = 'Disconnect'; }
+    if (S.gameApp) setGameAudioSource(S.gameApp);
   });
   if (S.voice) setVoice(true);
   if (!window.VideoEncoder || !window.MediaStreamTrackProcessor) $('#unsupported').style.display = '';

@@ -6,7 +6,7 @@ Live at **https://ttv.2guysandabusiness.com**
 
 ## What it does
 - **Capture**: game screen with system audio, a webcam and a microphone.
-- **Discord audio (optional)**: its own track with volume and meter. It can come from a virtual audio cable Discord outputs to, or from a shared discord.com tab. Friends' reactions can trigger clips too.
+- **Discord audio (optional)**: captures the Discord app's own audio, its own track with volume and meter. Friends' reactions can trigger clips too. The same helper can also capture the game app's audio, so you don't have to share system audio (which would include Discord twice).
 - **Auto mixer**: levels game, mic and Discord toward a steady loudness, lowers the game while anyone talks, and limits the master so recordings don't clip.
 - **Layouts**: Stacked (cam on top, game below), Cam bubble, Split and Game only. Each has zoom/pan controls, a handle tag, an accent colour, and an overlay showing where TikTok/Reels buttons will cover the video.
 - **Auto highlights**: it watches game loudness, your voice and on-screen action, and compares each against a running baseline. A spike saves an MP4 clip of the last N seconds plus a few seconds after. You can also clip manually (button, `C` key, or say "clip that").
@@ -14,6 +14,9 @@ Live at **https://ttv.2guysandabusiness.com**
 - **Saving**: clips go to a folder you pick. The full session can be saved too.
 
 Everything runs locally in the browser with WebCodecs. Nothing is uploaded.
+
+## AppAudioBridge (per-app audio helper)
+Browsers can only capture a whole screen's audio or one tab's, so per-app audio (Discord, or the game alone) comes from `helper/AppAudioBridge.exe`. It's a small Windows program using the per-process loopback capture API (Windows 10 2004+). It listens on `127.0.0.1:8791` only and answers only this site's origin (and localhost for development). Source: [`helper/AppAudioBridge.cpp`](helper/AppAudioBridge.cpp). Build it from an x64 Native Tools prompt with `cl /nologo /EHsc /O2 /std:c++17 /MT AppAudioBridge.cpp`.
 
 ## Requirements
 Desktop Chrome or Edge (needs WebCodecs, `MediaStreamTrackProcessor` and the File System Access API).

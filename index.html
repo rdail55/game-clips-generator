@@ -134,10 +134,12 @@
       <div class="row"><button class="primary" id="shareBtn">Share game screen…</button><button id="testBtn" title="Fake game for trying things out">Test pattern</button><button id="stopGameBtn" title="Stop game capture">✕</button></div>
       <div id="gameStatus" class="status">No game source</div>
       <details style="margin-top:8px"><summary>Tips for capturing games</summary>
-        <p class="hint">• Pick <b>Entire screen</b> and tick <b>Share system audio</b> to get game sound. A single window can't send audio on Windows.<br>
+        <p class="hint">• For game sound, either pick <b>Entire screen</b> and tick <b>Share system audio</b> (which includes everything you hear), or set <b>Game audio</b> to the game's app (needs the AppAudioBridge helper; see Discord below) and share any window.<br>
         • Run the game in <b>borderless / windowed fullscreen</b>. Exclusive fullscreen may capture as black.<br>
         • Highlights keep clipping while this tab sits behind the game.</p>
       </details>
+      <div class="field"><label>Game audio <a href="#" class="appRefresh" style="color:var(--mute)">↻ refresh</a></label><select id="gameAudioSel"><option value="">From screen share</option></select></div>
+      <div id="gameAudioStatus" class="status" style="margin-top:-4px"></div>
       <div class="field"><label>Game volume <output data-for="gameVol"></output></label><input type="range" min="0" max="2" step="0.05" data-key="gameVol"></div>
     </section>
 
@@ -151,16 +153,17 @@
 
     <section>
       <h2>Discord audio <span style="text-transform:none;letter-spacing:0">(optional)</span></h2>
-      <div class="field"><label>Audio device Discord plays into</label><select id="discordSel"><option value="">None</option></select></div>
-      <div class="row"><button id="discordTabBtn">Share Discord tab…</button><button id="discordStopBtn" title="Turn Discord audio off">✕</button></div>
+      <div class="field"><label>App <span><span id="bridgeState" style="color:var(--warn)"></span> <a href="#" class="appRefresh" style="color:var(--mute)">↻ refresh</a></span></label>
+        <div class="row" style="flex-wrap:nowrap"><select id="discordApp" style="flex:1"></select><button id="discordBtn">Connect</button></div></div>
       <div id="discordStatus" class="status">Off</div>
       <div class="field"><label>Discord volume <output data-for="discordVol"></output></label><input type="range" min="0" max="2" step="0.05" data-key="discordVol"></div>
-      <div class="field"><label>Let me hear Discord on</label><select id="discordOutSel"><option value="">Don’t play it</option></select></div>
       <label class="check"><input type="checkbox" data-key="useDiscord"> Friends’ reactions trigger clips</label>
-      <details><summary>Which setup do I need?</summary>
-        <p class="hint"><b>Discord app + “Entire screen” with system audio:</b> Discord is already in your game audio. Leave this off, or you'll hear it twice.<br>
-        <b>Separate Discord track (Discord app):</b> install a virtual cable such as VB-CABLE. In Discord, set <i>Settings → Voice &amp; Video → Output Device</i> to <i>CABLE Input</i>. Pick <i>CABLE Output</i> above. Then choose your headset under “Let me hear Discord on” so you can still hear your friends.<br>
-        <b>Discord in a browser tab:</b> click “Share Discord tab…”, pick the discord.com tab and tick <i>Share tab audio</i>.</p>
+      <details><summary>One-time setup</summary>
+        <p class="hint">Browsers can't capture a single app's sound, so this uses a small helper on your PC that grabs Discord's audio directly. You keep hearing Discord normally, with no virtual cables or output changes.<br>
+        1. Download <a href="helper/AppAudioBridge.exe" download style="color:var(--text)">AppAudioBridge.exe</a> and run it. If Windows SmartScreen warns, click <i>More info → Run anyway</i>; it's unsigned.<br>
+        2. Leave its window open while you record. It only listens on your own PC and only answers this page.<br>
+        3. Click <b>Connect</b>. If Chrome asks to let this site reach apps on your device, allow it.<br>
+        <b>Avoid hearing Discord twice:</b> if you share your entire screen with system audio, Discord is in the game audio as well. Instead, set <b>Game audio</b> (above) to your game's app, or share only the game window.</p>
       </details>
     </section>
 
