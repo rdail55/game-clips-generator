@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Game Clips Generator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0b0b10; --panel:#15151d; --panel2:#1d1d28; --line:#2a2a38; --text:#ececf3; --mute:#9494a8; --accent:#ff2d55; --ok:#3ddc97; --warn:#ffb020; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  button, select, input, textarea { font:inherit; color:inherit; }
+  button { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:7px 12px; cursor:pointer; }
+  button:hover { border-color:#44445a; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  select, input[type=text], textarea { background:#0f0f15; border:1px solid var(--line); border-radius:8px; padding:7px 9px; width:100%; }
+  textarea { resize:vertical; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  input[type=checkbox] { accent-color:var(--accent); }
+  input[type=color] { width:44px; height:30px; padding:0; border:1px solid var(--line); border-radius:6px; background:none; }
+  header { display:flex; align-items:center; gap:14px; padding:12px 18px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; letter-spacing:.2px; }
+  header h1 span { color:var(--accent); }
+  header .grow { flex:1; }
+  #unsupported { background:#3a1620; color:#ffb3c1; padding:10px 18px; }
+  main { display:grid; grid-template-columns: 330px minmax(380px,1fr) 340px; gap:0; height:calc(100% - 55px); }
+  .col { overflow-y:auto; padding:14px; }
+  .col + .col { border-left:1px solid var(--line); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
+  section h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--mute); margin:0 0 10px; }
+  .field { margin:9px 0; }
+  .field label { display:flex; justify-content:space-between; color:var(--mute); font-size:12px; margin-bottom:3px; }
+  .field label output { color:var(--text); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .row > * { flex:0 0 auto; }
+  .check { display:flex; gap:8px; align-items:center; margin:6px 0; }
+  .status { font-size:12px; color:var(--mute); margin-top:6px; }
+  .status.ok { color:var(--ok); } .status.warn { color:var(--warn); }
+  .hint { font-size:12px; color:var(--mute); margin:6px 0 0; }
+  .layouts { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .layouts button { padding:6px 4px; display:flex; flex-direction:column; align-items:center; gap:4px; font-size:11px; }
+  .layouts button.on { border-color:var(--accent); background:#2a1620; }
+  .lay { width:27px; height:48px; border-radius:4px; background:#2c2c3c; position:relative; overflow:hidden; }
+  .lay i { position:absolute; display:block; }
+  .lay .g { background:#5b7cff; } .lay .c { background:#ff9d5c; }
+
+  /* stage */
+  .center { display:flex; flex-direction:column; align-items:center; padding:14px; }
+  #stageWrap { position:relative; height:calc(100vh - 175px); max-height:900px; aspect-ratio:9/16; border-radius:14px; overflow:hidden; background:#000; box-shadow:0 0 0 1px var(--line); }
+  #stageWrap.recording { box-shadow:0 0 0 3px var(--accent); }
+  #stage { width:100%; height:100%; display:block; }
+  #safe { position:absolute; inset:0; pointer-events:none; }
+  #safe i { position:absolute; background:repeating-linear-gradient(45deg, rgba(255,255,255,.07) 0 8px, transparent 8px 16px); border:1px dashed rgba(255,255,255,.25); }
+  #safe .t { left:0; right:0; top:0; height:7%; }
+  #safe .b { left:0; right:0; bottom:0; height:21%; }
+  #safe .r { right:0; top:42%; height:37%; width:13%; }
+  #recBadge { position:absolute; top:12px; left:12px; background:var(--accent); color:#fff; font-weight:700; font-size:12px; padding:3px 9px; border-radius:20px; display:none; }
+  #stageWrap.recording #recBadge { display:block; animation:pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity:.55; } }
+  #marker { position:absolute; left:50%; top:40%; transform:translate(-50%,-50%) scale(.9); background:rgba(0,0,0,.75); border:2px solid var(--accent); padding:10px 18px; border-radius:30px; font-weight:700; opacity:0; pointer-events:none; white-space:nowrap; }
+  #marker.show { animation:mk 1.6s ease-out; }
+  @keyframes mk { 0% { opacity:0; transform:translate(-50%,-50%) scale(.7); } 15% { opacity:1; transform:translate(-50%,-50%) scale(1.05); } 70% { opacity:1; } 100% { opacity:0; transform:translate(-50%,-50%) scale(1); } }
+  .controls { display:flex; gap:10px; align-items:center; margin-top:12px; }
+  #recBtn { min-width:150px; font-weight:700; padding:10px 16px; }
+  #recBtn.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #recTime { font-variant-numeric:tabular-nums; font-weight:700; min-width:44px; }
+  #recInfo { color:var(--mute); font-size:12px; }
+
+  /* meters */
+  .meter { display:grid; grid-template-columns:70px 1fr; align-items:center; gap:8px; margin:5px 0; font-size:12px; color:var(--mute); }
+  .bar { height:8px; background:#0f0f15; border-radius:4px; overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; background:linear-gradient(90deg, #5b7cff, var(--accent)); transition:width .1s; }
+  #spark { width:100%; height:56px; background:#0f0f15; border-radius:6px; margin-top:6px; }
+
+  /* clips */
+  #clips { display:flex; flex-direction:column; gap:10px; }
+  .clip { display:flex; gap:10px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px; }
+  .clip video { width:72px; aspect-ratio:9/16; border-radius:8px; background:#000; cursor:pointer; object-fit:cover; flex:none; }
+  .clip .meta { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+  .clip .why { font-weight:600; }
+  .clip .sub { font-size:12px; color:var(--mute); }
+  .clip .stars { color:#ffcc33; }
+  .clip .row { margin-top:auto; }
+  .clip button { padding:5px 9px; font-size:12px; }
+  .empty { color:var(--mute); font-size:13px; }
+
+  /* editor */
+  #editor { position:fixed; inset:0; background:rgba(0,0,0,.72); display:none; align-items:center; justify-content:center; z-index:10; }
+  #editor.open { display:flex; }
+  .edbox { background:var(--panel); border:1px solid var(--line); border-radius:16px; display:grid; grid-template-columns:auto 380px; gap:18px; padding:18px; max-height:96vh; max-width:96vw; }
+  .edview { position:relative; height:min(82vh, 860px); aspect-ratio:9/16; border-radius:12px; overflow:hidden; background:#000; }
+  .edview video, .edview canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+  .edview canvas { pointer-events:none; }
+  .timeline { position:relative; height:26px; background:#0f0f15; border-radius:6px; margin:10px 0 4px; }
+  #edSel { position:absolute; top:0; bottom:0; background:rgba(255,45,85,.35); border:2px solid var(--accent); border-radius:6px; }
+  #edHead { position:absolute; top:-3px; bottom:-3px; width:2px; background:#fff; }
+  .edside { overflow-y:auto; max-height:calc(96vh - 36px); padding-right:4px; }
+  .edside h3 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--mute); margin:16px 0 6px; }
+  .edside h3:first-child { margin-top:0; }
+  #edStatus { font-size:12px; color:var(--ok); min-height:18px; margin-top:6px; }
+  #edStatus a { color:var(--text); }
+  .progress { height:6px; background:#0f0f15; border-radius:3px; overflow:hidden; margin-top:8px; }
+  #edProgress { height:100%; width:0; background:var(--accent); }
+  .postgrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .edtop { display:flex; justify-content:space-between; align-items:center; }
+  #edClose { padding:4px 10px; }
+
+  @media (max-width: 1100px) {
+    main { grid-template-columns: 1fr; height:auto; }
+    .col + .col { border-left:0; }
+    .center { order:-1; }
+    #stageWrap { height:70vh; }
+    .edbox { grid-template-columns: 1fr; overflow-y:auto; }
+    .edview { height:60vh; margin:0 auto; }
+  }
+  #toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%) translateY(30px); background:#22222e; border:1px solid var(--line); padding:10px 16px; border-radius:10px; opacity:0; transition:.25s; pointer-events:none; z-index:20; max-width:80vw; }
+  #toast.show { opacity:1; transform:translateX(-50%); }
+  details summary { cursor:pointer; color:var(--mute); font-size:12px; }
+  kbd { background:#0f0f15; border:1px solid var(--line); border-radius:4px; padding:0 5px; font-size:11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎮 Game Clips <span>Generator</span></h1>
+  <div class="grow"></div>
+  <span class="status" style="margin:0">Output 1080×1920 MP4 (H.264/AAC), ready for TikTok and Reels</span>
+</header>
+<div id="unsupported" style="display:none">This browser is missing WebCodecs or MediaStreamTrackProcessor. Use a recent Chrome or Edge on desktop.</div>
+<main>
+  <!-- left: sources + layout -->
+  <div class="col">
+    <section>
+      <h2>Game</h2>
+      <div class="row"><button class="primary" id="shareBtn">Share game screen…</button><button id="testBtn" title="Fake game for trying things out">Test pattern</button><button id="stopGameBtn" title="Stop game capture">✕</button></div>
+      <div id="gameStatus" class="status">No game source</div>
+      <details style="margin-top:8px"><summary>Tips for capturing games</summary>
+        <p class="hint">• Pick <b>Entire screen</b> and tick <b>Share system audio</b> to get game sound. A single window can't send audio on Windows.<br>
+        • Run the game in <b>borderless / windowed fullscreen</b>. Exclusive fullscreen may capture as black.<br>
+        • Highlights keep clipping while this tab sits behind the game.</p>
+      </details>
+      <div class="field"><label>Game volume <output data-for="gameVol"></output></label><input type="range" min="0" max="2" step="0.05" data-key="gameVol"></div>
+    </section>
+
+    <section>
+      <h2>Camera &amp; mic</h2>
+      <div class="field"><label>Camera</label><select id="camSel"><option value="">None</option></select></div>
+      <div class="field"><label>Microphone</label><select id="micSel"><option value="">None</option></select></div>
+      <div id="devHint" class="row"><button id="devBtn">Allow camera &amp; mic</button><span class="hint" style="margin:0">to list your devices</span></div>
+      <div class="field"><label>Mic volume <output data-for="micVol"></output></label><input type="range" min="0" max="2" step="0.05" data-key="micVol"></div>
+    </section>
+
+    <section>
+      <h2>Layout</h2>
+      <div class="layouts">
+        <button data-layout="stack"><div class="lay"><i class="c" style="inset:0 0 64% 0"></i><i class="g" style="inset:36% 0 0 0"></i></div>Stacked</button>
+        <button data-layout="bubble"><div class="lay"><i class="g" style="left:2px;right:2px;top:40%;height:28%;border-radius:2px"></i><i class="c" style="left:9px;top:13%;width:10px;height:10px;border-radius:50%"></i></div>Cam bubble</button>
+        <button data-layout="split"><div class="lay"><i class="g" style="inset:0 0 50% 0"></i><i class="c" style="inset:50% 0 0 0"></i></div>Split</button>
+        <button data-layout="game"><div class="lay"><i class="g" style="left:2px;right:2px;top:36%;height:28%;border-radius:2px"></i></div>Game only</button>
+      </div>
+      <div class="field" id="camSizeRow"><label>Camera height <output data-for="camSize"></output></label><input type="range" min="0.2" max="0.5" step="0.01" data-key="camSize"></div>
+      <div class="field"><label>Game zoom <output data-for="gameZoom"></output></label><input type="range" min="1" max="3" step="0.05" data-key="gameZoom"></div>
+      <div class="field"><label>Game left ↔ right</label><input type="range" min="0" max="1" step="0.01" data-key="gamePanX"></div>
+      <div class="field"><label>Game up ↕ down</label><input type="range" min="0" max="1" step="0.01" data-key="gamePanY"></div>
+      <div class="field"><label>Camera zoom <output data-for="camZoom"></output></label><input type="range" min="1" max="3" step="0.05" data-key="camZoom"></div>
+      <div class="field"><label>Camera left ↔ right</label><input type="range" min="0" max="1" step="0.01" data-key="camPanX"></div>
+      <div class="field"><label>Camera up ↕ down</label><input type="range" min="0" max="1" step="0.01" data-key="camPanY"></div>
+      <label class="check"><input type="checkbox" data-key="mirror"> Mirror camera</label>
+      <div class="field"><label>Handle / tag on video</label><input type="text" data-key="handle" placeholder="@yourname" maxlength="40"></div>
+      <div class="row"><label class="check" style="margin:0">Accent <input type="color" data-key="accent"></label>
+        <label class="check" style="margin:0 0 0 auto"><input type="checkbox" data-key="safeZone"> Show app UI zones</label></div>
+    </section>
+  </div>
+
+  <!-- center: stage -->
+  <div class="col center">
+    <div id="stageWrap">
+      <canvas id="stage" width="1080" height="1920"></canvas>
+      <div id="safe"><i class="t"></i><i class="b"></i><i class="r"></i></div>
+      <div id="recBadge">● REC</div>
+      <div id="marker"></div>
+    </div>
+    <div class="controls">
+      <button id="recBtn">Start recording</button>
+      <button id="clipBtn" title="Clip the last few seconds now (key C)">✂ Clip now</button>
+      <span id="recTime"></span><span id="recInfo"></span>
+    </div>
+    <p class="hint">Shortcuts while this tab is focused: <kbd>R</kbd> record/stop · <kbd>C</kbd> clip now. Hatched areas get covered by TikTok/Reels buttons and captions.</p>
+  </div>
+
+  <!-- right: highlights + clips -->
+  <div class="col">
+    <section>
+      <h2>Auto highlights</h2>
+      <div class="meter"><span>Game audio</span><div class="bar"><i id="m_game"></i></div></div>
+      <div class="meter"><span>Your voice</span><div class="bar"><i id="m_mic"></i></div></div>
+      <div class="meter"><span>Action</span><div class="bar"><i id="m_motion"></i></div></div>
+      <canvas id="spark" width="600" height="112"></canvas>
+      <div class="status" id="detState"></div>
+      <div class="field"><label>Sensitivity <output data-for="sensitivity"></output></label><input type="range" min="1" max="10" step="0.5" data-key="sensitivity"></div>
+      <div class="field"><label>Keep before highlight <output data-for="pre"></output></label><input type="range" min="5" max="45" step="1" data-key="pre"></div>
+      <div class="field"><label>Keep after highlight <output data-for="post"></output></label><input type="range" min="2" max="15" step="1" data-key="post"></div>
+      <div class="row" style="gap:14px">
+        <label class="check"><input type="checkbox" data-key="useGame"> Game audio</label>
+        <label class="check"><input type="checkbox" data-key="useMic"> Voice</label>
+        <label class="check"><input type="checkbox" data-key="useMotion"> Action</label>
+      </div>
+      <label class="check"><input type="checkbox" data-key="voice"> Say “clip that” to clip</label>
+      <p class="hint" style="margin-top:0">Chrome sends voice-command audio to Google's speech service.</p>
+    </section>
+
+    <section>
+      <h2>Output</h2>
+      <div class="row"><button id="folderBtn">Choose folder</button><span id="folderName" class="hint" style="margin:0;flex:1"></span></div>
+      <label class="check"><input type="checkbox" data-key="saveSession"> Also save the full session to the folder</label>
+      <div class="row" style="flex-wrap:nowrap">
+        <div class="field" style="flex:1"><label>Frame rate</label><select data-key="fps"><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
+        <div class="field" style="flex:1.4"><label>Quality <output data-for="bitrate"></output></label><input type="range" min="4" max="16" step="1" data-key="bitrate"></div>
+      </div>
+      <button id="resetBtn" style="font-size:12px">Reset settings</button>
+    </section>
+
+    <section>
+      <h2>Clips (<span id="clipCount">0</span>)</h2>
+      <div id="clips"></div>
+    </section>
+  </div>
+</main>
+
+<!-- editor -->
+<div id="editor">
+  <div class="edbox">
+    <div>
+      <div class="edview"><video id="edVideo" playsinline></video><canvas id="edOverlay" width="1080" height="1920"></canvas></div>
+      <div class="timeline"><div id="edSel"></div><div id="edHead"></div></div>
+      <div class="row"><button id="edPlay">▶ Play selection</button><button id="edSetIn">Start here</button><button id="edSetOut">End here</button><span id="edRange" class="hint" style="margin:0"></span></div>
+    </div>
+    <div class="edside">
+      <div class="edtop"><h3 style="margin:0">Edit clip</h3><button id="edClose">✕</button></div>
+      <div class="hint" id="edWhy"></div>
+      <h3>Trim</h3>
+      <div class="field"><label>Start</label><input type="range" min="0" data-ed="trimStart"></div>
+      <div class="field"><label>End</label><input type="range" min="0" data-ed="trimEnd"></div>
+      <h3>Text on video</h3>
+      <div class="field"><label>Title (top)</label><input type="text" data-ed="title" placeholder="1v4 CLUTCH 😱"></div>
+      <div class="row" style="flex-wrap:nowrap">
+        <div class="field" style="flex:1"><label>Title size</label><input type="range" min="40" max="140" data-ed="titleSize"></div>
+        <div class="field" style="flex:1"><label>Title position</label><input type="range" min="0.05" max="0.9" step="0.01" data-ed="titleY"></div>
+      </div>
+      <div class="field"><label>Caption (lower)</label><input type="text" data-ed="caption" placeholder="wait for it…"></div>
+      <div class="row" style="flex-wrap:nowrap">
+        <div class="field" style="flex:1"><label>Caption size</label><input type="range" min="32" max="120" data-ed="capSize"></div>
+        <div class="field" style="flex:1"><label>Caption position</label><input type="range" min="0.05" max="0.9" step="0.01" data-ed="capY"></div>
+      </div>
+      <div class="field"><label>Text style</label><select data-ed="style"><option value="outline">White with outline</option><option value="yellow">Yellow with outline</option><option value="box">Accent box</option></select></div>
+      <button class="primary" id="edExport" style="width:100%;margin-top:6px">Export clip</button>
+      <div class="progress"><div id="edProgress"></div></div>
+      <div id="edStatus"></div>
+      <h3>Post</h3>
+      <div class="field"><label>Description &amp; hashtags</label><textarea id="edPost" rows="4"></textarea></div>
+      <div class="postgrid">
+        <button id="edTikTok">Open TikTok upload</button>
+        <button id="edInsta">Open Instagram</button>
+        <button id="edDownload">Download MP4</button>
+        <button id="edCopy">Copy description</button>
+        <button id="edShare" style="grid-column:span 2">Share…</button>
+      </div>
+      <p class="hint">The upload buttons copy your description and open the site. Then drop in the exported MP4 (from your clips folder or Downloads) and paste. Skip the export if you only want the raw clip.</p>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script src="mp4.js"></script>
+<script src="app.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>
